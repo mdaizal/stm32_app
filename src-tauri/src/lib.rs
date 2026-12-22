@@ -3,6 +3,9 @@
 mod app_state;
 mod commands;
 
+use std::any::Any;
+use std::io::{self, Write};
+use std::panic::{self, AssertUnwindSafe};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -38,9 +41,13 @@ pub fn run() {
         ])
         .setup(|app| {
             let app = app.handle().clone();
-            thread::Builder::new()
-                .name("pump".into())
-                .spawn(move || pump(&app))?;
+            thread::Builder::new().name("pump".into()).spawn(move || {
+                if let Err(reason) = run_guarded(&app.state::<Shared>(), || pump(&app)) {
+                    // Not `eprintln!`, which panics where there is no stderr.
+                    let _ = writeln!(io::stderr(), "The app has to close: {reason}");
+                    app.exit(1);
+                }
+            })?;
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -50,6 +57,25 @@ pub fn run() {
             lock(&app.state::<Shared>()).shutdown();
         }
     });
+}
+
+/// Runs `work`. If it panics, completes the log as far as possible and gives the reason, because
+/// a window that no longer updates would look like a silent board.
+fn run_guarded(state: &Shared, work: impl FnOnce()) -> Result<(), String> {
+    panic::catch_unwind(AssertUnwindSafe(work)).map_err(|cause| {
+        let reason = reason(cause.as_ref());
+        // The fault may be in what shutting down uses.
+        let _ = panic::catch_unwind(AssertUnwindSafe(|| lock(state).shutdown()));
+        reason
+    })
+}
+
+fn reason(cause: &(dyn Any + Send)) -> String {
+    cause
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| cause.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown fault".into())
 }
 
 /// Connects to the obvious port, then keeps the session and the screen up to date.
@@ -65,5 +91,34 @@ fn pump(app: &AppHandle) {
             // Fails only if there is no window left to tell.
             let _ = app.emit("snapshot", snapshot);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panic_completes_the_log_and_gives_the_reason() {
+        let dir = std::env::temp_dir().join(format!("stm32-app-panic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state = Shared::default();
+        lock(&state).start_log(&dir);
+        // Panics while holding the lock, as a fault in the pump would.
+        let result = run_guarded(&state, || {
+            let _app = lock(&state);
+            panic!("broken at {}", 7);
+        });
+        assert_eq!(result, Err("broken at 7".into()));
+        assert_eq!(lock(&state).snapshot().log_path, None);
+        let log = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|e| e == "log"))
+            .unwrap();
+        // Still in the write buffer unless the log was completed.
+        let log = std::fs::read_to_string(log).unwrap();
+        assert!(log.contains("Logging to "), "{log}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

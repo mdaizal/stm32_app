@@ -137,6 +137,8 @@ impl AppState {
         if self.closed {
             return;
         }
+        // A speed check says nothing about another port. The worker drops its own.
+        self.probe = None;
         if let Some(worker) = &self.worker {
             worker.set_port(port.into());
             return;
@@ -240,6 +242,10 @@ impl AppState {
     }
 
     pub fn start_log(&mut self, folder: &Path) {
+        // Nothing would complete it.
+        if self.closed {
+            return;
+        }
         self.session.start_log(folder, Local::now());
     }
 
@@ -255,13 +261,13 @@ impl AppState {
         self.button.press();
     }
 
+    /// The lines from `first` to `first + count - 1`, as far as they exist.
     pub fn get_lines(&self, first: u64, count: usize) -> LinesReply {
-        let first = first
-            .max(self.session.first_line())
-            .min(self.session.end_line());
         LinesReply {
             generation: self.session.generation(),
-            first,
+            first: first
+                .max(self.session.first_line())
+                .min(self.session.end_line()),
             lines: self
                 .session
                 .lines(first, count)
@@ -325,7 +331,6 @@ impl AppState {
         }
         // What had been received still belongs in the log.
         self.drain(usize::MAX);
-        self.worker = None;
         self.session.stop_log();
     }
 
@@ -555,17 +560,105 @@ mod tests {
         let mut app = AppState::new();
         app.start_log(&dir.0);
         app.connect(DEMO_PORT);
-        // Not pumped: the data is still waiting in the worker.
+        // Not pumped: all of it is still waiting in the worker. More than one message.
         let start = Instant::now();
-        while app.snapshot().received == 0 {
+        while app.snapshot().received <= 150 {
             assert!(start.elapsed() < Duration::from_secs(10));
             thread::sleep(Duration::from_millis(5));
         }
         app.shutdown();
-        assert!(!std::fs::read(dir.only("bin")).unwrap().is_empty());
+        let logged = std::fs::read(dir.only("bin")).unwrap();
+        assert_eq!(logged.len() as u64, app.snapshot().received);
         app.connect(DEMO_PORT);
         assert!(!app.snapshot().connected);
-        assert_eq!(app.snapshot().port, None);
+    }
+
+    #[test]
+    fn no_log_starts_after_shutdown() {
+        let dir = TempDir::new();
+        let mut app = AppState::new();
+        app.shutdown();
+        app.start_log(&dir.0);
+        assert_eq!(app.snapshot().log_path, None);
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn get_lines_gives_only_the_part_of_the_asked_range_that_exists() {
+        let mut app = AppState::new();
+        for i in 0..=stm32_core::session::MAX_LINES {
+            app.session.add(LinkEvent {
+                time: chrono::Local::now(),
+                kind: stm32_core::model::EventKind::Rx,
+                data: format!("{i}\n").into_bytes(),
+            });
+        }
+        assert_eq!(app.snapshot().first_line, 5000);
+        assert!(app.get_lines(0, 100).lines.is_empty());
+        let reply = app.get_lines(4990, 20);
+        assert_eq!((reply.first, reply.lines.len()), (5000, 10));
+        assert_eq!(reply.lines[0].content, "5000");
+        assert_eq!(reply.lines[9].content, "5009");
+    }
+
+    /// Waits for a speed check to start, without taking in anything.
+    fn wait_for_check(app: &AppState, running: bool) {
+        let start = Instant::now();
+        while app.snapshot().probe_status.is_some() != running {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The demo board with a finished speed check whose result the pump has not taken.
+    fn demo_with_a_waiting_result() -> AppState {
+        let mut app = demo();
+        app.start_probe().unwrap();
+        wait_for_check(&app, true);
+        wait_for_check(&app, false);
+        // The result is stored just after the status is cleared.
+        thread::sleep(Duration::from_millis(200));
+        app
+    }
+
+    fn pump_on_another_port(app: &mut AppState) {
+        app.connect("/nonexistent/port");
+        pump_until(app, "failure", |a| {
+            shows(a, "Cannot open /nonexistent/port")
+        });
+    }
+
+    #[test]
+    fn a_new_speed_check_discards_a_result_not_yet_taken() {
+        let mut app = demo_with_a_waiting_result();
+        app.start_probe().unwrap();
+        app.pump(Instant::now());
+        assert_eq!(app.snapshot().probe_outcome, None);
+    }
+
+    #[test]
+    fn another_port_discards_a_result_not_yet_taken() {
+        let mut app = demo_with_a_waiting_result();
+        pump_on_another_port(&mut app);
+        assert_eq!(app.snapshot().probe_outcome, None);
+    }
+
+    #[test]
+    fn another_port_discards_the_result_of_a_running_check() {
+        let mut app = demo();
+        app.start_probe().unwrap();
+        wait_for_check(&app, true);
+        pump_on_another_port(&mut app);
+        assert_eq!(app.snapshot().probe_outcome, None);
+    }
+
+    #[test]
+    fn another_port_clears_the_result_on_screen() {
+        let mut app = demo_with_a_waiting_result();
+        app.pump(Instant::now());
+        assert!(app.snapshot().probe_outcome.is_some());
+        app.connect("/nonexistent/port");
+        assert_eq!(app.snapshot().probe_outcome, None);
     }
 
     #[test]

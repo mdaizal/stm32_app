@@ -40,8 +40,17 @@ enum Command {
     SetPort(String),
     SetBaud(u32),
     SetFormat(SerialFormat),
-    Probe,
+    /// With the number of the speed check.
+    Probe(u64),
     Stop,
+}
+
+/// Where a speed check leaves its result.
+#[derive(Default)]
+struct ProbeSlot {
+    /// The number of the newest check whose result is still wanted.
+    wanted: u64,
+    outcome: Option<ProbeOutcome>,
 }
 
 /// Written by the worker thread, read by the owner.
@@ -50,7 +59,7 @@ struct Shared {
     connected: AtomicBool,
     received: AtomicU64,
     probe_status: Mutex<Option<String>>,
-    probe_outcome: Mutex<Option<ProbeOutcome>>,
+    probe_outcome: Mutex<ProbeSlot>,
     stop: AtomicBool,
 }
 
@@ -78,7 +87,7 @@ impl LinkWorker {
             connected: AtomicBool::new(false),
             received: AtomicU64::new(0),
             probe_status: Mutex::new(None),
-            probe_outcome: Mutex::new(None),
+            probe_outcome: Mutex::default(),
             stop: AtomicBool::new(false),
         });
         let worker = Worker {
@@ -120,7 +129,9 @@ impl LinkWorker {
         self.command(Command::Send(data));
     }
 
+    /// The result of an earlier speed check, finished or not, is dropped: it was another port's.
     pub fn set_port(&self, port: String) {
+        self.discard_probe_outcome();
         self.command(Command::SetPort(port));
     }
 
@@ -132,8 +143,10 @@ impl LinkWorker {
         self.command(Command::SetFormat(format));
     }
 
+    /// The result of an earlier speed check is dropped.
     pub fn start_probe(&self) {
-        self.command(Command::Probe);
+        let number = self.discard_probe_outcome();
+        self.command(Command::Probe(number));
     }
 
     pub fn settings(&self) -> LinkSettings {
@@ -155,7 +168,15 @@ impl LinkWorker {
 
     /// The result of the last speed check, once.
     pub fn take_probe_outcome(&self) -> Option<ProbeOutcome> {
-        lock(&self.shared.probe_outcome).take()
+        lock(&self.shared.probe_outcome).outcome.take()
+    }
+
+    /// Returns the number for the next speed check.
+    fn discard_probe_outcome(&self) -> u64 {
+        let mut slot = lock(&self.shared.probe_outcome);
+        slot.outcome = None;
+        slot.wanted += 1;
+        slot.wanted
     }
 
     /// Stops the thread and closes the port, waiting a limited time. What happened before can
@@ -248,7 +269,7 @@ impl Worker {
                 self.reopen();
             }
             Command::SetBaud(baud) => self.set_baud(baud),
-            Command::Probe => self.probe(),
+            Command::Probe(number) => self.probe(number),
             Command::Stop => {}
         }
     }
@@ -361,8 +382,7 @@ impl Worker {
         self.just_lost = true;
     }
 
-    fn probe(&mut self) {
-        *lock(&self.shared.probe_outcome) = None;
+    fn probe(&mut self, number: u64) {
         let Some(mut link) = self.link.take() else {
             self.info("Not connected, so the speed cannot be checked");
             return;
@@ -381,10 +401,13 @@ impl Worker {
                     "Speed check finished. {seen} bytes received during the check are not shown \
                      or logged"
                 ));
-                *lock(&self.shared.probe_outcome) = Some(ProbeOutcome {
-                    best: baud_probe::best(&samples).map(|s| (s.baud, s.readable())),
-                    bytes_seen: seen,
-                });
+                let mut slot = lock(&self.shared.probe_outcome);
+                if slot.wanted == number {
+                    slot.outcome = Some(ProbeOutcome {
+                        best: baud_probe::best(&samples).map(|s| (s.baud, s.readable())),
+                        bytes_seen: seen,
+                    });
+                }
             }
             Err(e) => self.lose(&e),
         }

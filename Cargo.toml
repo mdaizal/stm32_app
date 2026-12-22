@@ -1,3 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["core", "src-tauri"]
+
+# A view change re-renders up to 4 MB, which unoptimised takes so long that `tauri dev` looks hung.
+[profile.dev.package.stm32-core]
+opt-level = 3

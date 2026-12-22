@@ -7,7 +7,7 @@
 //! | command | arguments | returns |
 //! |---|---|---|
 //! | `list_ports` | | `{ name, description, id: string \| null, isStLink }[]`, `DEMO` last |
-//! | `connect` | `port` | connects, or moves the connection to this port |
+//! | `connect` | `port` | connects, or moves the connection to this port; drops `probeOutcome` |
 //! | `set_baud` | `baud` (number) | error if 0 |
 //! | `set_format` | `format`, like `"8N1"` | error if not a format |
 //! | `start_probe` | | Find speed; error without a port |
@@ -35,7 +35,14 @@
 //!
 //! # The `snapshot` event and `Snapshot`
 //!
-//! Emitted when something changed, at most every 50 ms. Listen first, then call `get_snapshot`.
+//! Emitted when something changed, at most every 50 ms.
+//!
+//! To start: listen first, then call `get_snapshot`, and merge like this. If no event arrived
+//! before the reply, take the reply. Otherwise keep the state of the events, and take only
+//! `pressTimes` from the reply, and only if no event has carried them yet. A reply can be older
+//! than an event that overtook it, so it must not replace one. Discarding it loses nothing:
+//! `get_snapshot` does not affect what the app compares against, which is the last snapshot it
+//! emitted, so anything that changed since the last event is emitted later.
 //!
 //! ```text
 //! {
@@ -57,7 +64,7 @@
 //!     best: { baud: number, percent: number } | null,  // null: no speed was convincing
 //!     bytesSeen: number,
 //!     current: number,            // the speed in use
-//!   } | null                      // stays until clear_probe_outcome or start_probe
+//!   } | null                      // stays until clear_probe_outcome, start_probe or connect
 //! }
 //! ```
 
@@ -71,7 +78,8 @@ use crate::app_state::{self, AppState, LinesReply, Snapshot};
 
 pub type Shared = Mutex<AppState>;
 
-/// Nothing is left half done if a holder panics, so a poisoned lock is still usable.
+/// A holder that panicked may have left the state half updated. It is still used, so that the
+/// log can be completed.
 pub fn lock(state: &Shared) -> MutexGuard<'_, AppState> {
     state.lock().unwrap_or_else(PoisonError::into_inner)
 }

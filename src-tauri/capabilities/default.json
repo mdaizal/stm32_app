@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "The main window: events, the app's own commands, and choosing the log folder.",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:allow-open"]
+  "permissions": ["core:event:default", "dialog:allow-open"]
 }
