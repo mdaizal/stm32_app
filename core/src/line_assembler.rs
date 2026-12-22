@@ -50,7 +50,7 @@ impl LineAssembler {
         let kind = match e.kind {
             EventKind::Rx => None,
             EventKind::Tx => Some(LineKind::Sent),
-            EventKind::Info | EventKind::Connected => Some(LineKind::Info),
+            EventKind::Info | EventKind::StreamStart => Some(LineKind::Info),
         };
         if let Some(kind) = kind {
             self.finish(out);
@@ -479,11 +479,11 @@ mod tests {
     }
 
     #[test]
-    fn a_connect_is_shown_like_a_notice_and_ends_the_partial_line() {
+    fn a_stream_start_is_shown_like_a_notice_and_ends_the_partial_line() {
         let mut a = LineAssembler::new(ViewMode::Auto);
         let mut lines = Vec::new();
         a.feed(&rx(b"BUTTON_PR", 0), &mut lines);
-        a.feed(&LinkEvent::connected(t0(), "Connected"), &mut lines);
+        a.feed(&LinkEvent::stream_start(t0(), "Connected"), &mut lines);
         assert_eq!(kinds(&lines), [LineKind::Text, LineKind::Info]);
         assert_eq!(texts(&lines), ["BUTTON_PR", "Connected"]);
     }

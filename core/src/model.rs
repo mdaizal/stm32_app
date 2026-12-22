@@ -17,8 +17,9 @@ pub enum EventKind {
     Rx,
     Tx,
     Info,
-    /// The port has just been opened. Its data is the notice to show.
-    Connected,
+    /// The byte stream starts afresh: what follows does not continue what came before.
+    /// Its data is a notice to show.
+    StreamStart,
 }
 
 /// Something that happened on the link: bytes in, bytes out, or a notice for the user.
@@ -38,10 +39,10 @@ impl LinkEvent {
         }
     }
 
-    pub fn connected(time: Time, message: &str) -> Self {
+    pub fn stream_start(time: Time, message: &str) -> Self {
         Self {
             time,
-            kind: EventKind::Connected,
+            kind: EventKind::StreamStart,
             data: message.into(),
         }
     }
@@ -98,10 +99,10 @@ mod tests {
             (info.time, info.kind, info.data),
             (t, EventKind::Info, b"Disconnected".to_vec())
         );
-        let up = LinkEvent::connected(t, "Connected");
+        let up = LinkEvent::stream_start(t, "Connected");
         assert_eq!(
             (up.time, up.kind, up.data),
-            (t, EventKind::Connected, b"Connected".to_vec())
+            (t, EventKind::StreamStart, b"Connected".to_vec())
         );
     }
 

@@ -158,6 +158,19 @@ impl LinkWorker {
         lock(&self.shared.probe_outcome).take()
     }
 
+    /// Stops the thread and closes the port, waiting a limited time. What happened before can
+    /// still be read.
+    pub fn stop(&mut self) {
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        self.shared.stop.store(true, Relaxed);
+        self.command(Command::Stop);
+        if self.done.recv_timeout(STOP_WAIT) == Err(RecvTimeoutError::Disconnected) {
+            let _ = thread.join();
+        }
+    }
+
     fn command(&self, command: Command) {
         // Fails only if the thread is gone, and then there is nothing to tell.
         let _ = self.commands.send(command);
@@ -166,13 +179,7 @@ impl LinkWorker {
 
 impl Drop for LinkWorker {
     fn drop(&mut self) {
-        self.shared.stop.store(true, Relaxed);
-        self.command(Command::Stop);
-        if self.done.recv_timeout(STOP_WAIT) == Err(RecvTimeoutError::Disconnected)
-            && let Some(thread) = self.thread.take()
-        {
-            let _ = thread.join();
-        }
+        self.stop();
     }
 }
 
@@ -277,7 +284,8 @@ impl Worker {
         if accepted {
             self.settings.baud = baud;
             self.publish_settings();
-            self.info(&format!("Speed is now {baud}"));
+            // What was read at the old speed may be garbage with no line ending.
+            self.stream_start(&format!("Speed is now {baud}"));
             return;
         }
         self.info(&format!(
@@ -291,26 +299,32 @@ impl Worker {
     fn try_open(&mut self) -> bool {
         let ports = (self.find_ports)();
         let mut current = ports.iter().find(|p| p.name == self.settings.port);
-        if current.is_none()
-            && self.device_id.is_some()
-            && let Some(moved) = ports.iter().find(|p| p.id == self.device_id)
-        {
-            current = Some(moved);
-            self.settings.port = moved.name.clone();
-            self.publish_settings();
+        if let Some(id) = &self.device_id {
+            let mut same = ports.iter().filter(|p| p.id.as_ref() == Some(id));
+            match (same.next(), same.next()) {
+                (Some(moved), None) if current.is_none() => {
+                    current = Some(moved);
+                    self.settings.port = moved.name.clone();
+                    self.publish_settings();
+                }
+                (Some(_), Some(_)) => self.device_id = None,
+                _ => {}
+            }
         }
         match (self.open)(&self.settings) {
             Ok(link) => {
                 self.link = Some(link);
-                if let Some(id) = current.and_then(|p| p.id.clone()) {
-                    self.device_id = Some(id);
+                // An id that another port shares does not tell the devices apart.
+                if let Some(current) = current {
+                    let alone = ports.iter().filter(|p| p.id == current.id).count() == 1;
+                    self.device_id = current.id.clone().filter(|_| alone);
                 }
                 self.shared.connected.store(true, Relaxed);
                 self.last_notice = None;
                 self.waiting_after_loss = false;
                 let LinkSettings { port, baud, format } = &self.settings;
                 let notice = format!("Connected to {port} at {baud} {format}");
-                self.emit(LinkEvent::connected(Local::now(), &notice));
+                self.stream_start(&notice);
                 true
             }
             Err(e) => {
@@ -328,6 +342,14 @@ impl Worker {
 
     fn lose(&mut self, error: &io::Error) {
         self.close();
+        // A twin of the device that was plugged in since connecting must not be taken for it.
+        if let Some(id) = &self.device_id
+            && (self.find_ports)()
+                .iter()
+                .any(|p| p.name != self.settings.port && p.id.as_ref() == Some(id))
+        {
+            self.device_id = None;
+        }
         let reason = error.to_string();
         self.info(&format!(
             "Disconnected ({}). Waiting for {} to come back",
@@ -348,10 +370,14 @@ impl Worker {
         let result = self.listen_at_each_speed(link.as_mut());
         *lock(&self.shared.probe_status) = None;
         self.link = Some(link);
+        // A check cut short has nothing to report.
+        if self.stopping() {
+            return;
+        }
         match result {
             Ok(samples) => {
                 let seen = samples.iter().map(|s| s.data.len()).sum();
-                self.info(&format!(
+                self.stream_start(&format!(
                     "Speed check finished. {seen} bytes received during the check are not shown \
                      or logged"
                 ));
@@ -386,14 +412,12 @@ impl Worker {
         }
         link.set_baud(original)?;
         // What is still waiting was received at another speed.
-        link.discard_input()?;
+        settle_and_discard(link)?;
         Ok(samples)
     }
 
     fn listen(&self, link: &mut dyn Link, baud: u32) -> io::Result<ProbeSample> {
-        // Drop what was received around the speed change.
-        thread::sleep(Duration::from_millis(30));
-        link.discard_input()?;
+        settle_and_discard(link)?;
         let mut data = Vec::new();
         let mut buffer = [0; 256];
         let start = Instant::now();
@@ -417,6 +441,10 @@ impl Worker {
         *lock(&self.shared.settings) = self.settings.clone();
     }
 
+    fn stream_start(&self, message: &str) {
+        self.emit(LinkEvent::stream_start(Local::now(), message));
+    }
+
     fn info(&self, message: &str) {
         self.emit(LinkEvent::info(Local::now(), message));
     }
@@ -433,6 +461,12 @@ impl Worker {
         // Fails only while the owner is dropping the worker.
         let _ = self.events.send(event);
     }
+}
+
+/// Drops what was received around a speed change.
+fn settle_and_discard(link: &mut dyn Link) -> io::Result<()> {
+    thread::sleep(Duration::from_millis(30));
+    link.discard_input()
 }
 
 fn explain(error: &io::Error) -> String {
@@ -459,6 +493,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use super::*;
     use crate::demo_link::{BOARD_BAUD, DemoButton, DemoLink};
+    use crate::presses::Presses;
+    use crate::uart_sim;
     use std::collections::VecDeque;
     use std::time::Instant;
 
@@ -471,6 +507,9 @@ mod tests {
         write_error: Mutex<Option<io::ErrorKind>>,
         stuck: AtomicBool,
         writing: AtomicBool,
+        /// When each speed was set and each discard made.
+        baud_set_at: Mutex<Option<Instant>>,
+        discarded_at: Mutex<Option<Instant>>,
     }
 
     struct FakeLink(Arc<Wire>);
@@ -481,6 +520,7 @@ mod tests {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
             self.0.bauds.lock().unwrap().push(baud);
+            *self.0.baud_set_at.lock().unwrap() = Some(Instant::now());
             Ok(())
         }
 
@@ -509,6 +549,7 @@ mod tests {
         }
 
         fn discard_input(&mut self) -> io::Result<()> {
+            *self.0.discarded_at.lock().unwrap() = Some(Instant::now());
             Ok(())
         }
     }
@@ -600,7 +641,7 @@ mod tests {
 
         let seen = read_until(&w, says("Connected"));
         assert_eq!(msg(&seen[0]), "Connected to COM5 at 115200 8N1");
-        assert_eq!(seen[0].kind, EventKind::Connected);
+        assert_eq!(seen[0].kind, EventKind::StreamStart);
         assert!(w.is_connected());
         first.unplugged.store(true, Relaxed);
         let seen = read_until(&w, says("Disconnected"));
@@ -638,7 +679,7 @@ mod tests {
         );
         let seen = read_until(&w, says("Connected"));
         let kinds: Vec<_> = seen.iter().map(|e| e.kind).collect();
-        assert_eq!(kinds, [EventKind::Info, EventKind::Connected]);
+        assert_eq!(kinds, [EventKind::Info, EventKind::StreamStart]);
         assert!(msg(&seen[0]).starts_with("Cannot open COM5: access denied. Another program"));
         assert!(msg(&seen[0]).ends_with(". Retrying"));
         assert!(w.try_read().is_none());
@@ -733,10 +774,10 @@ mod tests {
         w.set_format(SerialFormat::parse("8E1").unwrap());
         let seen = read_until(&w, says("Connected to COM5 at 115200 8E1"));
         assert_eq!(seen.len(), 1);
-        assert_eq!(seen[0].kind, EventKind::Connected);
+        assert_eq!(seen[0].kind, EventKind::StreamStart);
         w.set_port("COM6".into());
         let seen = read_until(&w, says("Connected to COM6"));
-        assert_eq!(seen[0].kind, EventKind::Connected);
+        assert_eq!(seen[0].kind, EventKind::StreamStart);
         assert_eq!(
             *opened.lock().unwrap(),
             ["COM5 8N1", "COM5 8E1", "COM6 8E1"]
@@ -834,7 +875,101 @@ mod tests {
         );
         assert_eq!(outcome_of(&w).bytes_seen, 6);
         assert_eq!(w.bytes_received(), 0);
+        assert_eq!(seen.last().unwrap().kind, EventKind::StreamStart);
         assert_eq!(wire.bauds.lock().unwrap().last(), Some(&115_200));
+        let restored = wire.baud_set_at.lock().unwrap().unwrap();
+        let discarded = wire.discarded_at.lock().unwrap().unwrap();
+        assert!(discarded.duration_since(restored) >= Duration::from_millis(30));
+    }
+
+    #[test]
+    fn a_press_garbled_at_the_wrong_speed_does_not_hide_the_next_one() {
+        const PRESS: &[u8] = b"BUTTON_PRESSED\r\n";
+        let garbled = uart_sim::receive(PRESS, BOARD_BAUD, 19_200);
+        assert!(!garbled.is_empty() && !garbled.contains(&b'\n'));
+        let wire = Arc::new(Wire::default());
+        let w = on_wire(&wire);
+        w.set_baud(19_200);
+        let mut seen = read_until(&w, says("Speed is now 19200"));
+        wire.incoming.lock().unwrap().push_back(garbled.clone());
+        seen.extend(read_until(&w, |e| e.kind == EventKind::Rx));
+        w.set_baud(BOARD_BAUD);
+        seen.extend(read_until(&w, says("Speed is now 115200")));
+        wire.incoming.lock().unwrap().push_back(PRESS.to_vec());
+        seen.extend(read_until(&w, |e| e.data == PRESS));
+
+        let mut presses = Presses::new();
+        seen.iter().for_each(|e| presses.feed(e));
+        assert_eq!(presses.count(), 1);
+    }
+
+    /// Two adapters that report the same id, on COM5 and COM7.
+    struct Twins {
+        first: Arc<Wire>,
+        listed: Arc<Mutex<Vec<PortInfo>>>,
+        opened: Arc<Mutex<Vec<String>>>,
+        worker: LinkWorker,
+    }
+
+    impl Twins {
+        fn start(listed: &[&str]) -> Self {
+            let first = Arc::new(Wire::default());
+            let second = Arc::new(Wire::default());
+            let listed = Arc::new(Mutex::new(ports_named(listed)));
+            let opened = Arc::new(Mutex::new(Vec::new()));
+            let (a, list, log) = (first.clone(), listed.clone(), opened.clone());
+            let worker = LinkWorker::start(
+                settings(),
+                move |s| {
+                    log.lock().unwrap().push(s.port.clone());
+                    match s.port.as_str() {
+                        "COM5" if !a.unplugged.load(Relaxed) => {
+                            Ok(Box::new(FakeLink(a.clone())) as Box<dyn Link>)
+                        }
+                        "COM7" => Ok(Box::new(FakeLink(second.clone())) as Box<dyn Link>),
+                        _ => Err(io::ErrorKind::NotFound.into()),
+                    }
+                },
+                move || list.lock().unwrap().clone(),
+                quick(),
+            );
+            read_until(&worker, says("Connected to COM5"));
+            Self {
+                first,
+                listed,
+                opened,
+                worker,
+            }
+        }
+
+        /// Unplugs COM5, waits through some attempts, then plugs it in again.
+        fn unplug_and_replug_the_first(&self) {
+            self.first.unplugged.store(true, Relaxed);
+            *self.listed.lock().unwrap() = ports_named(&["COM7"]);
+            read_until(&self.worker, says("Disconnected"));
+            let before = self.opened.lock().unwrap().len();
+            wait_for(|| self.opened.lock().unwrap().len() >= before + 5);
+            self.first.unplugged.store(false, Relaxed);
+            *self.listed.lock().unwrap() = ports_named(&["COM5", "COM7"]);
+            read_until(&self.worker, says("Connected to COM5"));
+            assert!(self.opened.lock().unwrap().iter().all(|p| p == "COM5"));
+        }
+    }
+
+    fn ports_named(names: &[&str]) -> Vec<PortInfo> {
+        names.iter().map(|name| port(name, "same")).collect()
+    }
+
+    #[test]
+    fn does_not_move_to_another_adapter_with_the_same_id() {
+        Twins::start(&["COM5", "COM7"]).unplug_and_replug_the_first();
+    }
+
+    #[test]
+    fn does_not_move_to_a_twin_plugged_in_after_connecting() {
+        let twins = Twins::start(&["COM5"]);
+        *twins.listed.lock().unwrap() = ports_named(&["COM5", "COM7"]);
+        twins.unplug_and_replug_the_first();
     }
 
     #[test]
@@ -853,10 +988,48 @@ mod tests {
         );
         thread::sleep(Duration::from_millis(350));
         let opened = std::iter::from_fn(|| w.try_read())
-            .filter(|e| e.kind == EventKind::Connected)
+            .filter(|e| e.kind == EventKind::StreamStart)
             .count();
         let limit = start.elapsed().as_millis() / 100 + 1;
         assert!(opened as u128 <= limit, "{opened} opens, limit {limit}");
+    }
+
+    #[test]
+    fn what_happened_before_stopping_can_still_be_read() {
+        let wire = Arc::new(Wire::default());
+        let mut w = on_wire(&wire);
+        wire.incoming.lock().unwrap().push_back(b"abc".to_vec());
+        wait_for(|| w.bytes_received() == 3);
+        w.stop();
+        w.stop();
+        assert!(!w.is_connected());
+        assert_eq!(Arc::strong_count(&wire), 1);
+        read_until(&w, |e| e.kind == EventKind::Rx && e.data == b"abc");
+        assert!(w.try_read().is_none());
+    }
+
+    #[test]
+    fn a_speed_check_cut_short_by_stopping_says_nothing() {
+        let wire = Arc::new(Wire::default());
+        let mut w = LinkWorker::start(
+            settings(),
+            {
+                let wire = wire.clone();
+                move |_| Ok(Box::new(FakeLink(wire.clone())) as Box<dyn Link>)
+            },
+            Vec::new,
+            Timing {
+                probe_time: Duration::from_secs(30),
+                ..quick()
+            },
+        );
+        read_until(&w, says("Connected"));
+        w.start_probe();
+        wait_for(|| w.probe_status().is_some());
+        w.stop();
+        assert!(w.try_read().is_none());
+        assert_eq!(w.take_probe_outcome(), None);
+        assert_eq!(w.probe_status(), None);
     }
 
     #[test]

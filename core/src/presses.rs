@@ -35,8 +35,8 @@ impl Presses {
                     self.byte(byte, event.time);
                 }
             }
-            // Whatever was unfinished belongs to the previous connection.
-            EventKind::Connected => {
+            // Whatever was unfinished will not be continued.
+            EventKind::StreamStart => {
                 self.pending.clear();
                 self.skipping = false;
             }
@@ -140,19 +140,19 @@ mod tests {
     }
 
     #[test]
-    fn a_new_connection_discards_the_unfinished_line() {
+    fn a_stream_start_discards_the_unfinished_line() {
         let mut presses = Presses::new();
         presses.feed(&rx(b"BUTTON_PR"));
-        presses.feed(&LinkEvent::connected(Local::now(), "Connected"));
+        presses.feed(&LinkEvent::stream_start(Local::now(), "Connected"));
         presses.feed(&rx(PRESS));
         assert_eq!(presses.count(), 1);
     }
 
     #[test]
-    fn a_new_connection_stops_skipping_an_overlong_line() {
+    fn a_stream_start_stops_skipping_an_overlong_line() {
         let mut presses = Presses::new();
         presses.feed(&rx(&[b'x'; 300]));
-        presses.feed(&LinkEvent::connected(Local::now(), "Connected"));
+        presses.feed(&LinkEvent::stream_start(Local::now(), "Connected"));
         presses.feed(&rx(PRESS));
         assert_eq!(presses.count(), 1);
     }

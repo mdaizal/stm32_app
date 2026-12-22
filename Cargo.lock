@@ -353,6 +353,7 @@ dependencies = [
  "serde_json",
  "serialport",
  "unicode-general-category",
+ "windows-sys",
 ]
 
 [[package]]

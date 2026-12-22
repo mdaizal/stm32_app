@@ -34,10 +34,12 @@ impl SerialLink {
             // On Windows this is also the write timeout. Reads never wait: they only ask for
             // bytes that have arrived.
             .timeout(WRITE_TIMEOUT)
-            .open()
+            .open_native()
             .map_err(|e| open_error(&settings.port, e))?;
+        #[cfg(windows)]
+        enlarge_buffers(&port);
         let mut link = Self {
-            port,
+            port: Box::new(port),
             name: settings.port.clone(),
             watched: exists(&settings.port),
             checked: Instant::now(),
@@ -128,16 +130,80 @@ fn exists(port: &str) -> bool {
     std::path::Path::new(port).exists()
 }
 
-#[cfg(not(unix))]
+/// The driver's own receive queue is small, and it overflows without a word while the thread is
+/// busy writing. A driver that refuses keeps its default.
+#[cfg(windows)]
+fn enlarge_buffers(port: &serialport::COMPort) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Devices::Communication::SetupComm;
+
+    // SAFETY: the handle belongs to `port`, which is open for as long as it is borrowed.
+    unsafe { SetupComm(port.as_raw_handle() as _, 1 << 20, 1 << 16) };
+}
+
+#[cfg(windows)]
 fn exists(port: &str) -> bool {
     // If the list cannot be read, nothing is known against the port.
-    serialport::available_ports().map_or(true, |ports| {
-        ports.iter().any(|p| same_port(&p.port_name, port))
-    })
+    listed_ports().is_none_or(|ports| ports.iter().any(|name| same_port(name, port)))
+}
+
+/// The COM port names the system has now. Much cheaper than describing every device, which
+/// `serialport::available_ports` does.
+#[cfg(windows)]
+fn listed_ports() -> Option<Vec<String>> {
+    use std::ptr;
+    use windows_sys::Win32::Foundation::{
+        ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS,
+    };
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegEnumValueW, RegOpenKeyExW,
+    };
+
+    let path: Vec<u16> = "HARDWARE\\DEVICEMAP\\SERIALCOMM\0".encode_utf16().collect();
+    let mut key: HKEY = 0;
+    // SAFETY: `path` ends in a null and `key` is a valid place for the result.
+    match unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, KEY_READ, &mut key) } {
+        ERROR_SUCCESS => {}
+        // The key is not there when there are no serial ports at all.
+        ERROR_FILE_NOT_FOUND => return Some(Vec::new()),
+        _ => return None,
+    }
+    let mut ports = Vec::new();
+    let complete = loop {
+        let mut value = [0u16; 256];
+        let mut value_len = value.len() as u32;
+        let mut data = [0u16; 256];
+        let mut data_bytes = size_of_val(&data) as u32;
+        // SAFETY: each buffer is passed with its own length, in the unit the function expects.
+        let result = unsafe {
+            RegEnumValueW(
+                key,
+                ports.len() as u32,
+                value.as_mut_ptr(),
+                &mut value_len,
+                ptr::null(),
+                ptr::null_mut(),
+                data.as_mut_ptr().cast(),
+                &mut data_bytes,
+            )
+        };
+        if result != ERROR_SUCCESS {
+            break result == ERROR_NO_MORE_ITEMS;
+        }
+        let name = &data[..data.len().min(data_bytes as usize / 2)];
+        ports.push(
+            String::from_utf16_lossy(name)
+                .trim_end_matches('\0')
+                .to_string(),
+        );
+    };
+    // SAFETY: `key` was opened above and is not used again.
+    unsafe { RegCloseKey(key) };
+    complete.then_some(ports)
 }
 
 /// Compares Windows port names: `com10`, `COM10` and `\\.\COM10` are one port.
-#[cfg(any(not(unix), test))]
+#[cfg(any(windows, test))]
 fn same_port(a: &str, b: &str) -> bool {
     let bare = |name: &str| name.trim_start_matches(r"\\.\").to_ascii_uppercase();
     bare(a) == bare(b)
