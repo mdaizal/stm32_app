@@ -1,0 +1,22 @@
+[package]
+name = "stm32-app"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+# Not the binary's name, which Windows would not allow.
+name = "stm32_app_lib"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+chrono = "0.4"
+serde = { version = "1", features = ["derive"] }
+stm32-core = { path = "../core" }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+
+[dev-dependencies]
+serde_json = "1"

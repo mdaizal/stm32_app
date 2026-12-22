@@ -106,7 +106,9 @@ impl Session {
         self.set_mode(self.mode);
     }
 
+    /// A log already running is stopped first, so that how it ended is reported.
     pub fn start_log(&mut self, dir: &Path, now: Time) {
+        self.stop_log();
         let message = match CaptureLog::new(dir, now) {
             Ok(log) => {
                 let path = log.base_path().display();
@@ -338,6 +340,25 @@ mod tests {
         assert_eq!(last(&s), format!("Log saved: {base}.bin and .log"));
         s.stop_log();
         assert_eq!(all(&s).len(), 2);
+    }
+
+    #[test]
+    fn starting_a_second_log_reports_how_the_first_one_ended() {
+        let dir = TempDir::new();
+        let mut s = Session::new(ViewMode::Auto);
+        s.start_log(&dir.0, at(0));
+        let first = s.log_path().unwrap().display().to_string();
+        s.log.as_mut().unwrap().fail_writes();
+        s.add(rx(b"abc\n", 0));
+        s.start_log(&dir.0, at(0));
+        let notices: Vec<String> = all(&s).iter().map(|line| line.content()).collect();
+        assert!(
+            notices[2].starts_with("The log may be incomplete: "),
+            "{notices:?}"
+        );
+        let second = s.log_path().unwrap().display().to_string();
+        assert_ne!(first, second);
+        assert_eq!(last(&s), format!("Logging to {second}.bin and .log"));
     }
 
     #[test]
