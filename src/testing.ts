@@ -20,6 +20,7 @@ export function snapshot(change: Partial<Snapshot> = {}): Snapshot {
     pressTimes: null,
     probeStatus: null,
     probeOutcome: null,
+    notice: null,
     ...change,
   };
 }

@@ -9,6 +9,7 @@ const EXTRA = 10;
 const CACHED = 200;
 /** Scroll positions are fractional on some displays. */
 const NEARLY = 2;
+const RETRY_MS = 1000;
 
 export interface Range {
   first: number;
@@ -49,8 +50,9 @@ export function createLineList(viewport: HTMLElement, options: LineListOptions) 
   let wasHidden = false;
   let widest = 0;
   let asking = false;
-  /** Asking again for this one would give the same answer. */
+  /** Not asked for again until something changes or some time has passed. */
   let gaveUpOn: Snapshot | null = null;
+  let retry: ReturnType<typeof setTimeout> | undefined;
   let told = "";
 
   const end = (s: Snapshot) => s.endLine + s.preview.length;
@@ -109,7 +111,7 @@ export function createLineList(viewport: HTMLElement, options: LineListOptions) 
     try {
       const reply = await options.getLines(range.first, range.count);
       const complete = reply.generation === s.generation && reply.lines.length === range.count;
-      if (!complete) gaveUpOn = s;
+      if (!complete) giveUpOn(s);
       if (reply.generation === s.generation && latest?.generation === s.generation) {
         reply.lines.forEach((line, i) => cache.set(reply.first + i, line));
         readScroll();
@@ -117,11 +119,21 @@ export function createLineList(viewport: HTMLElement, options: LineListOptions) 
         if (!paused && (!shown || s.endLine >= shown.endLine)) show(s);
       }
     } catch (error) {
-      gaveUpOn = s;
+      giveUpOn(s);
       options.onError(error);
     }
     asking = false;
     step();
+  }
+
+  function giveUpOn(s: Snapshot) {
+    gaveUpOn = s;
+    clearTimeout(retry);
+    // An idle board sends no snapshot that would lead to another attempt.
+    retry = setTimeout(() => {
+      gaveUpOn = null;
+      refresh();
+    }, RETRY_MS);
   }
 
   function show(s: Snapshot) {

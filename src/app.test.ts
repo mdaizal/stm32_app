@@ -63,6 +63,17 @@ test("a_start_that_fails_is_shown", async () => {
   expect(visible(alert ?? null)).toBe(true);
 });
 
+test("a_log_that_fails_from_the_board_tab_is_shown", async () => {
+  const root = page();
+  const backend = fakeBackend({ defaultLogFolder: async () => Promise.reject("no Documents folder") });
+  startApp(root, backend, true);
+  await settle();
+  press(document.body, "F6");
+  await settle();
+  const alert = [...root.querySelectorAll("[role=alert]")].find((a) => a.textContent!.includes("no Documents"));
+  expect(visible(alert ?? null)).toBe(true);
+});
+
 test("the_console_tab_says_when_it_is_logging", async () => {
   const root = page();
   const backend = fakeBackend({ getSnapshot: async () => snapshot({ logPath: "/logs/a" }) });

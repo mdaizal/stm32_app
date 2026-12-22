@@ -72,6 +72,8 @@ pub struct Snapshot {
     pub press_times: Option<Vec<String>>,
     pub probe_status: Option<String>,
     pub probe_outcome: Option<ProbeView>,
+    /// The text of the latest info line.
+    pub notice: Option<String>,
 }
 
 /// Differs whenever the press history does.
@@ -184,9 +186,9 @@ impl AppState {
     }
 
     pub fn start_probe(&mut self) -> Result<(), String> {
-        let worker = self.worker.as_ref().ok_or(NO_PORT)?;
+        self.connected_worker("Not connected, so the speed cannot be checked")?
+            .start_probe();
         self.probe = None;
-        worker.start_probe();
         Ok(())
     }
 
@@ -221,8 +223,19 @@ impl AppState {
         if data.is_empty() {
             return Ok(());
         }
-        self.worker.as_ref().ok_or(NO_PORT)?.send(data);
+        self.connected_worker("Not connected, so this was not sent")?
+            .send(data);
         Ok(())
+    }
+
+    /// The connection may still be lost before the worker acts. It then says so itself.
+    fn connected_worker(&self, otherwise: &str) -> Result<&LinkWorker, String> {
+        let worker = self.worker.as_ref().ok_or(NO_PORT)?;
+        if worker.is_connected() {
+            Ok(worker)
+        } else {
+            Err(otherwise.into())
+        }
     }
 
     pub fn set_view(&mut self, mode: &str) -> Result<(), String> {
@@ -240,12 +253,12 @@ impl AppState {
         self.session.clear();
     }
 
-    pub fn start_log(&mut self, folder: &Path) {
+    pub fn start_log(&mut self, folder: &Path) -> Result<(), String> {
         // Nothing would complete it.
         if self.closed {
-            return;
+            return Err("The app is closing".into());
         }
-        self.session.start_log(folder, Local::now());
+        self.session.start_log(folder, Local::now())
     }
 
     pub fn stop_log(&mut self) {
@@ -375,6 +388,7 @@ impl AppState {
                 bytes_seen: outcome.bytes_seen,
                 current: baud,
             }),
+            notice: self.session.notice().map(Into::into),
         }
     }
 
@@ -536,10 +550,48 @@ mod tests {
     }
 
     #[test]
+    fn sending_and_checking_while_not_connected_are_errors() {
+        let mut app = AppState::new();
+        app.connect("/nonexistent/port");
+        let not_sent = Err("Not connected, so this was not sent".into());
+        assert_eq!(app.send_text("x", "crlf"), not_sent);
+        assert_eq!(app.send_hex("AA"), not_sent);
+        assert_eq!(app.send_text("", "none"), Ok(()));
+        assert_eq!(
+            app.start_probe(),
+            Err("Not connected, so the speed cannot be checked".into())
+        );
+    }
+
+    #[test]
+    fn a_log_that_cannot_start_is_an_error() {
+        let dir = TempDir::new();
+        let file = dir.0.join("file");
+        std::fs::write(&file, "").unwrap();
+        let mut app = AppState::new();
+        let reason = app.start_log(&file).unwrap_err();
+        assert!(reason.starts_with("Cannot write a log in "), "{reason}");
+        assert_eq!(app.snapshot().notice, Some(reason));
+        assert_eq!(app.start_log(&dir.0), Ok(()));
+    }
+
+    #[test]
+    fn the_snapshot_says_why_a_port_does_not_open() {
+        let mut app = AppState::new();
+        assert_eq!(app.snapshot().notice, None);
+        app.connect("/nonexistent/port");
+        pump_until(&mut app, "notice", |a| {
+            a.snapshot()
+                .notice
+                .is_some_and(|n| n.starts_with("Cannot open /nonexistent/port"))
+        });
+    }
+
+    #[test]
     fn shutdown_finishes_the_log() {
         let dir = TempDir::new();
         let mut app = AppState::new();
-        app.start_log(&dir.0);
+        app.start_log(&dir.0).unwrap();
         app.session.add(LinkEvent {
             time: chrono::Local::now(),
             kind: stm32_core::model::EventKind::Rx,
@@ -561,7 +613,7 @@ mod tests {
     fn shutdown_logs_what_the_worker_had_received_and_stays_closed() {
         let dir = TempDir::new();
         let mut app = AppState::new();
-        app.start_log(&dir.0);
+        app.start_log(&dir.0).unwrap();
         app.connect(DEMO_PORT);
         // Not pumped: all of it is still waiting in the worker. More than one message.
         let start = Instant::now();
@@ -581,7 +633,7 @@ mod tests {
         let dir = TempDir::new();
         let mut app = AppState::new();
         app.shutdown();
-        app.start_log(&dir.0);
+        assert!(app.start_log(&dir.0).is_err());
         assert_eq!(app.snapshot().log_path, None);
         assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
     }
@@ -797,6 +849,7 @@ mod tests {
                 "format",
                 "generation",
                 "logPath",
+                "notice",
                 "port",
                 "pressTimes",
                 "presses",

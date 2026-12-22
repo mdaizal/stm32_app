@@ -32,6 +32,7 @@ export function mountConnection(root: HTMLElement, backend: Backend): (snapshot:
 
   const portPicker = createPicker({
     label: "Port",
+    key: "F2",
     load: async () => {
       await loadPorts();
       return {
@@ -46,6 +47,7 @@ export function mountConnection(root: HTMLElement, backend: Backend): (snapshot:
   });
   const speedPicker = createPicker({
     label: "Speed",
+    key: "F3",
     typed: "Other speed",
     load: async () => ({ options: RATES.map((rate) => ({ value: String(rate) })) }),
     choose: (text) =>
@@ -61,9 +63,11 @@ export function mountConnection(root: HTMLElement, backend: Backend): (snapshot:
     choose: (format) => void notice.run(() => backend.setFormat(format)),
     onError: notice.show,
   });
-  const find = actionButton("Find speed", () => void notice.run(() => backend.startProbe()));
+  const find = actionButton("Find speed", () => {
+    if (find.getAttribute("aria-disabled") !== "true") void notice.run(() => backend.startProbe());
+  });
 
-  const state = h("span", { class: "state", role: "status" });
+  const state = h("span", { class: "state" });
   const received = h("span", { class: "received" });
   const bar = h(
     "div",
@@ -75,11 +79,14 @@ export function mountConnection(root: HTMLElement, backend: Backend): (snapshot:
     h("p", { class: "link" }, state, received),
   );
 
+  // Always takes its line, so that nothing moves when there is something to say.
+  const latest = h("p", { class: "latest", role: "status" });
+
   const probeText = h("span", { role: "status" });
   const probeButtons = h("span", { class: "actions" });
   const probe = h("div", { class: "probe" }, probeText, probeButtons);
   probe.hidden = true;
-  root.append(bar, probe, notice.element);
+  root.append(bar, latest, probe, notice.element);
 
   function showPort() {
     const known = ports.find((p) => p.name === port);
@@ -104,7 +111,9 @@ export function mountConnection(root: HTMLElement, backend: Backend): (snapshot:
     const now = JSON.stringify([probeStatus, probeOutcome]);
     if (now === probeShown) return;
     probeShown = now;
-    find.disabled = probeStatus !== null;
+    // Not `disabled`, which would drop the focus.
+    find.setAttribute("aria-disabled", String(probeStatus !== null));
+    if (probeButtons.contains(document.activeElement)) find.focus();
     probe.hidden = probeStatus === null && probeOutcome === null;
     probe.classList.toggle("running", probeStatus !== null);
     probeText.textContent = probeStatus ?? (probeOutcome ? outcomeText(probeOutcome) : "");
@@ -130,6 +139,12 @@ export function mountConnection(root: HTMLElement, backend: Backend): (snapshot:
     if (state.textContent !== name) state.textContent = name;
     state.dataset.state = port === null ? "none" : name;
     received.textContent = `${snapshot.received.toLocaleString("en-US")} bytes received`;
+    const text = snapshot.notice ?? "";
+    // Only on a change, because a screen reader reads out every one.
+    if (latest.textContent !== text) {
+      latest.textContent = text;
+      latest.title = text;
+    }
     showProbe(snapshot);
   };
 }

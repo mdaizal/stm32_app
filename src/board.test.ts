@@ -23,6 +23,56 @@ test("press_updates_count_and_time", () => {
   expect(usb(root).classList.contains("flash")).toBe(false);
 });
 
+test("a_reset_and_a_press_in_one_snapshot_flash", () => {
+  const root = page();
+  const show = mountBoard(root, fakeBackend());
+  show(snapshot({ presses: 1, pressTimes: ["a"] }));
+  show(snapshot({ presses: 1, pressTimes: ["b"] }));
+  expect(usb(root).classList.contains("flash")).toBe(true);
+});
+
+test("a_reset_alone_and_unchanged_presses_do_not_flash", () => {
+  const root = page();
+  const show = mountBoard(root, fakeBackend());
+  show(snapshot({ presses: 2, pressTimes: ["b", "a"] }));
+  show(snapshot({ presses: 2, pressTimes: ["b", "a"] }));
+  show(snapshot({ presses: 0, pressTimes: [] }));
+  expect(usb(root).classList.contains("flash")).toBe(false);
+});
+
+test("press_times_that_come_after_the_first_snapshot_do_not_flash", () => {
+  const root = page();
+  const show = mountBoard(root, fakeBackend());
+  show(snapshot({ presses: 1, pressTimes: null }));
+  show(snapshot({ presses: 1, pressTimes: ["a"] }));
+  expect(usb(root).classList.contains("flash")).toBe(false);
+});
+
+test("a_quick_second_press_restarts_the_flash", () => {
+  const root = page();
+  const show = mountBoard(root, fakeBackend());
+  show(snapshot({ pressTimes: [] }));
+  show(snapshot({ presses: 1, pressTimes: ["a"] }));
+  vi.advanceTimersByTime(100);
+  const watch = new MutationObserver(() => {});
+  watch.observe(usb(root), { attributes: true });
+  show(snapshot({ presses: 2, pressTimes: ["b", "a"] }));
+  // Off and on again.
+  expect(watch.takeRecords()).toHaveLength(2);
+  expect(usb(root).classList.contains("flash")).toBe(true);
+});
+
+test("while_waiting_for_the_port_it_says_so", () => {
+  const root = page();
+  const show = mountBoard(root, fakeBackend());
+  const empty = () => root.querySelector(".empty")!.textContent!;
+  show(snapshot({ port: "COM5", connected: false, pressTimes: [] }));
+  expect(empty()).toContain("Waiting for COM5");
+  expect(empty()).not.toContain("Press the blue USER button");
+  show(snapshot({ port: "COM5" }));
+  expect(empty()).toContain("Press the blue USER button");
+});
+
 test("presses_from_before_the_page_opened_do_not_flash", () => {
   const root = page();
   mountBoard(root, fakeBackend())(snapshot({ presses: 5, pressTimes: ["e", "d", "c", "b", "a"] }));

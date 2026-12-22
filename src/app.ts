@@ -50,7 +50,7 @@ export function startApp(root: HTMLElement, backend: Backend, production: boolea
   const views = [
     mountConnection(connection, backend),
     mountBoard(board.panel, backend),
-    mountConsole(console.panel, backend),
+    mountConsole(console.panel, backend, notice),
   ];
   guardPage(root, production);
 

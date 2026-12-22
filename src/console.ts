@@ -19,14 +19,21 @@ function choices<T extends string>(label: string, name: string, entries: [T, str
   return { element, set };
 }
 
-export function mountConsole(root: HTMLElement, backend: Backend): (snapshot: Snapshot) => void {
+/** `logNotice` shows what goes wrong with the log. The F6 key also works while this tab is hidden. */
+export function mountConsole(
+  root: HTMLElement,
+  backend: Backend,
+  logNotice?: ReturnType<typeof createNotice>,
+): (snapshot: Snapshot) => void {
   const notice = createNotice();
+  const runLog = (logNotice ?? notice).run;
 
   // View. Changes are sent one after the other, and snapshots from before the last one ignored.
   let view: View = "auto";
   let changing = 0;
   let changes = Promise.resolve();
   const viewChoices = choices("View", "view", VIEWS, setView);
+  viewChoices.element.title = "F4";
   viewChoices.set(view);
   function setView(next: View) {
     view = next;
@@ -48,6 +55,7 @@ export function mountConsole(root: HTMLElement, backend: Backend): (snapshot: Sn
     getLines: backend.getLines,
     onState: (paused, newer) => {
       pause.setAttribute("aria-pressed", String(paused));
+      if (!paused && back === document.activeElement) lines.focus();
       back.hidden = !paused;
       back.textContent = `Paused, ${newer.toLocaleString("en-US")} newer. Back to live`;
       lines.classList.toggle("paused", paused);
@@ -61,21 +69,29 @@ export function mountConsole(root: HTMLElement, backend: Backend): (snapshot: Sn
   let folder: string | null = null;
   const log = actionButton("Start log", toggleLog, { title: "F6" });
   const chooseFolder = actionButton("Log folder", () =>
-    void notice.run(async () => {
+    void runLog(async () => {
       folder ??= await backend.defaultLogFolder();
       folder = (await backend.chooseFolder(folder)) ?? folder;
       showLog();
     }),
   );
   const logText = h("p", { class: "log-path" });
+  let switchingLog = false;
   function toggleLog() {
-    void notice.run(async () => {
+    if (switchingLog) return;
+    switchingLog = true;
+    void runLog(async () => {
       if (logPath !== null) {
         await backend.stopLog();
       } else {
         folder ??= await backend.defaultLogFolder();
         await backend.startLog(folder);
       }
+      // Not left to the next event, before which another press would do the same again.
+      logPath = (await backend.getSnapshot()).logPath;
+      showLog();
+    }).then(() => {
+      switchingLog = false;
     });
   }
   function showLog() {
@@ -160,7 +176,9 @@ export function mountConsole(root: HTMLElement, backend: Backend): (snapshot: Sn
   );
 
   document.addEventListener("keydown", (event) => {
-    if (!isShown(root) || event.defaultPrevented || event.altKey || event.metaKey) return;
+    if (!root.isConnected || event.defaultPrevented || event.altKey || event.metaKey) return;
+    if (event.key === "F6" && !event.ctrlKey && !event.shiftKey && !event.repeat) toggleLog();
+    if (!isShown(root)) return;
     if (event.ctrlKey) {
       if (event.key.toLowerCase() === "l" && !event.shiftKey) {
         event.preventDefault();
@@ -176,18 +194,15 @@ export function mountConsole(root: HTMLElement, backend: Backend): (snapshot: Sn
       case "F5":
         list.setPaused(!list.paused);
         break;
-      case "F6":
-        if (!event.repeat) toggleLog();
-        break;
       case "F7":
-        ending.selectedIndex = (ending.selectedIndex + 1) % ENDINGS.length;
+        if (!hex) ending.selectedIndex = (ending.selectedIndex + 1) % ENDINGS.length;
         break;
       case "Home":
       case "End":
       case "PageUp":
       case "PageDown": {
         const target = event.target as Element;
-        const inText = target === input && (event.key === "Home" || event.key === "End");
+        const inText = target.matches("input[type=text]") && (event.key === "Home" || event.key === "End");
         if (inText || target === ending) return;
         event.preventDefault();
         list.scroll(event.key as ScrollKey);

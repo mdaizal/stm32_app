@@ -110,11 +110,84 @@ test("keys_do_nothing_while_the_tab_is_hidden", async () => {
   root.hidden = true;
   press(document, "l", { ctrlKey: true });
   press(document, "F4");
-  press(document, "F6");
+  press(document, "F5");
+  press(document, "F7");
   await settle();
   expect(backend.clear).not.toHaveBeenCalled();
   expect(backend.setView).not.toHaveBeenCalled();
-  expect(backend.startLog).not.toHaveBeenCalled();
+  expect(root.querySelector("[aria-pressed]")!.getAttribute("aria-pressed")).toBe("false");
+  expect(root.querySelector("select")!.value).toBe("crlf");
+});
+
+test("f6_works_while_the_tab_is_hidden", async () => {
+  const { root, backend } = mount();
+  root.hidden = true;
+  press(document, "F6");
+  await settle();
+  expect(backend.startLog).toHaveBeenCalledOnce();
+});
+
+test("f6_twice_starts_one_log_and_later_stops_it", async () => {
+  const { show, backend } = mount();
+  show(snapshot());
+  // As the backend is once the log runs. No event has said so yet.
+  backend.getSnapshot.mockResolvedValue(snapshot({ logPath: "/logs/a" }));
+  press(document, "F6");
+  press(document, "F6");
+  await settle();
+  expect(backend.startLog).toHaveBeenCalledTimes(1);
+  expect(backend.stopLog).not.toHaveBeenCalled();
+  press(document, "F6");
+  await settle();
+  expect(backend.startLog).toHaveBeenCalledTimes(1);
+  expect(backend.stopLog).toHaveBeenCalledTimes(1);
+});
+
+test("a_log_that_fails_to_start_is_shown_and_can_be_tried_again", async () => {
+  const { alert, backend } = mount({ startLog: async () => Promise.reject("Cannot write a log in /x") });
+  press(document, "F6");
+  await settle();
+  expect(visible(alert())).toBe(true);
+  expect(alert().textContent).toContain("Cannot write a log in /x");
+  press(document, "F6");
+  await settle();
+  expect(backend.startLog).toHaveBeenCalledTimes(2);
+});
+
+test("f7_does_nothing_in_hex_mode", () => {
+  const { root, choose } = mount();
+  choose("hex-input");
+  press(document, "F7");
+  expect(root.querySelector("select")!.value).toBe("crlf");
+});
+
+test("focus_goes_to_the_lines_when_back_to_live_disappears", async () => {
+  const { root, show } = mount();
+  show(snapshot({ endLine: 100 }));
+  await settle();
+  press(document, "F5");
+  const back = button(root, /newer/);
+  back.focus();
+  back.click();
+  expect(visible(back)).toBe(false);
+  expect(document.activeElement).toBe(root.querySelector(".lines"));
+});
+
+test("home_and_end_are_left_to_any_text_input", async () => {
+  const { show, root } = mount();
+  show(snapshot({ endLine: 100 }));
+  await settle();
+  const other = document.createElement("input");
+  other.type = "text";
+  document.body.append(other);
+  expect(press(other, "Home").defaultPrevented).toBe(false);
+  expect(press(other, "End").defaultPrevented).toBe(false);
+  expect(root.querySelector<HTMLElement>(".lines")!.scrollTop).toBe(90 * ROW_HEIGHT);
+});
+
+test("the_view_names_its_key", () => {
+  const { root } = mount();
+  expect(root.querySelector<HTMLElement>("[role=radiogroup]")!.title).toBe("F4");
 });
 
 test("logging_starts_in_the_default_folder_and_shows_the_path", async () => {

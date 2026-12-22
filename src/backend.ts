@@ -52,6 +52,8 @@ export interface Snapshot {
   pressTimes: string[] | null;
   probeStatus: string | null;
   probeOutcome: ProbeOutcome | null;
+  /** The text of the latest info line. */
+  notice: string | null;
 }
 
 export interface Backend {

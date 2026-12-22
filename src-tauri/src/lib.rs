@@ -103,7 +103,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("stm32-app-panic-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let state = Shared::default();
-        lock(&state).start_log(&dir);
+        lock(&state).start_log(&dir).unwrap();
         // Panics while holding the lock, as a fault in the pump would.
         let result = run_guarded(&state, || {
             let _app = lock(&state);

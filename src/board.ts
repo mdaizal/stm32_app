@@ -2,8 +2,8 @@ import { DEMO_PORT, type Backend, type Snapshot } from "./backend";
 import { actionButton, createNotice, h } from "./dom";
 
 const HISTORY = 1000;
-/** Presses closer together than this keep the button lit, so that it never flickers. */
-const LIT_MS = 400;
+/** As long as the animation in style.css. */
+const FLASH_MS = 500;
 
 export function mountBoard(root: HTMLElement, backend: Backend): (snapshot: Snapshot) => void {
   const notice = createNotice();
@@ -28,7 +28,8 @@ export function mountBoard(root: HTMLElement, backend: Backend): (snapshot: Snap
 
   const list = h("ol", { class: "presses", tabindex: "0", "aria-label": "Presses, newest first" });
   const advice = h("p");
-  const empty = h("div", { class: "empty" }, h("p", { class: "empty-title" }, "No presses yet"), advice);
+  const emptyTitle = h("p", { class: "empty-title" });
+  const empty = h("div", { class: "empty" }, emptyTitle, advice);
   root.append(
     h(
       "div",
@@ -38,17 +39,20 @@ export function mountBoard(root: HTMLElement, backend: Backend): (snapshot: Snap
     ),
   );
 
-  /** Null until the first snapshot, whose presses are not news. */
-  let known: number | null = null;
   let lit: ReturnType<typeof setTimeout> | undefined;
   /** What the list shows. */
   let times: string[] = [];
+  /** False until the first press times came, which are from before the page opened. */
+  let timesSeen = false;
   let newest = 0;
 
   function flash() {
+    userButton.classList.remove("flash");
+    // Makes the browser take note of the removal, so that the animation starts again.
+    void userButton.offsetWidth;
     userButton.classList.add("flash");
     clearTimeout(lit);
-    lit = setTimeout(() => userButton.classList.remove("flash"), LIT_MS);
+    lit = setTimeout(() => userButton.classList.remove("flash"), FLASH_MS);
   }
 
   const item = (number: number, time: string) =>
@@ -56,6 +60,9 @@ export function mountBoard(root: HTMLElement, backend: Backend): (snapshot: Snap
 
   function showTimes(next: string[], presses: number) {
     const added = presses - newest;
+    // The time tells too, because a reset and a press can come together.
+    if (timesSeen && next.length > 0 && (added > 0 || next[0] !== times[0])) flash();
+    timesSeen = true;
     const continues =
       added > 0 &&
       times.length > 0 &&
@@ -75,19 +82,20 @@ export function mountBoard(root: HTMLElement, backend: Backend): (snapshot: Snap
 
   return (snapshot) => {
     const { presses, port } = snapshot;
-    if (known !== null && presses > known) flash();
-    if (presses !== known) {
+    if (count.textContent !== String(presses)) {
       count.textContent = String(presses);
       unit.textContent = presses === 1 ? "press" : "presses";
     }
-    known = presses;
     if (snapshot.pressTimes) showTimes(snapshot.pressTimes, presses);
 
     demo.hidden = port !== DEMO_PORT;
     list.hidden = times.length === 0;
     empty.hidden = times.length > 0;
-    advice.textContent =
-      port === DEMO_PORT
+    const waiting = port !== null && !snapshot.connected;
+    emptyTitle.textContent = waiting ? `Waiting for ${port}` : "No presses yet";
+    advice.textContent = waiting
+      ? "The app connects by itself once it can open the port. Check that the board is plugged in and that no other program is using the port."
+      : port === DEMO_PORT
         ? "This is the pretend board. Choose “Press the button” to press its USER button."
         : port === null
           ? "Choose the board's port above, then press its blue USER button. No board at hand? Choose DEMO, the pretend board."

@@ -124,11 +124,13 @@ button {
   white-space: nowrap;
 }
 
-button:hover:enabled {
+/* :where, so that the primary buttons and the tabs keep their own colours. */
+button:where(:hover:enabled:not([aria-disabled="true"])) {
   background: var(--blue-wash);
 }
 
-button:disabled {
+button:disabled,
+button[aria-disabled="true"] {
   opacity: 0.55;
 }
 
@@ -267,7 +269,7 @@ header {
   color: var(--bar-ink);
 }
 
-.bar > button:hover:enabled,
+.bar > button:hover:not([aria-disabled="true"]),
 .picker > button:hover {
   background: color-mix(in srgb, var(--bar-edge) 45%, transparent);
 }
@@ -424,6 +426,19 @@ header {
   font-variant-numeric: tabular-nums;
 }
 
+/* One line high, also when empty. */
+.latest {
+  height: 26px;
+  padding: 0 16px;
+  overflow: hidden;
+  background: var(--bar);
+  color: var(--bar-muted);
+  font-size: 13px;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .probe {
   display: flex;
   flex-wrap: wrap;
@@ -506,9 +521,10 @@ main {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: safe center;
   gap: clamp(12px, 3vh, 28px);
   min-height: 0;
+  overflow-y: auto;
   padding: 16px;
   border-right: 1px solid var(--edge);
 }
@@ -545,20 +561,31 @@ main {
   box-shadow:
     0 5px 0 var(--cap-edge),
     0 0 0 0 transparent;
-  transition:
-    background-color 0.45s,
-    box-shadow 0.45s,
-    transform 0.12s;
 }
 
-/* Lit at once, dark again slowly. */
 .flash .cap {
-  background: var(--cap-lit);
-  box-shadow:
-    0 1px 0 var(--cap-edge),
-    0 0 0 11px var(--glow);
-  transform: translateY(4px);
-  transition: none;
+  animation: flash 0.5s;
+}
+
+/* Dark for the first moment, so that a press during a flash shows as another one. */
+@keyframes flash {
+  0%,
+  7% {
+    background: var(--cap);
+    box-shadow:
+      0 5px 0 var(--cap-edge),
+      0 0 0 0 transparent;
+    transform: none;
+  }
+
+  8%,
+  45% {
+    background: var(--cap-lit);
+    box-shadow:
+      0 1px 0 var(--cap-edge),
+      0 0 0 11px var(--glow);
+    transform: translateY(4px);
+  }
 }
 
 .silkscreen {
@@ -794,11 +821,11 @@ main {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cap {
-    transition: none;
-  }
-
   .flash .cap {
-    transform: none;
+    background: var(--cap-lit);
+    box-shadow:
+      0 5px 0 var(--cap-edge),
+      0 0 0 11px var(--glow);
+    animation: none;
   }
 }

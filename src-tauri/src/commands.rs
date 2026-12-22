@@ -10,13 +10,13 @@
 //! | `connect` | `port` | connects, or moves the connection to this port; drops `probeOutcome` |
 //! | `set_baud` | `baud` (number) | error if 0 |
 //! | `set_format` | `format`, like `"8N1"` | error if not a format |
-//! | `start_probe` | | Find speed; error without a port |
+//! | `start_probe` | | Find speed; error without a port, or while not connected |
 //! | `clear_probe_outcome` | | drops `probeOutcome` once the screen has taken it |
-//! | `send_text` | `text`, `ending`: `"crlf"`, `"lf"`, `"cr"` or `"none"` | error without a port |
-//! | `send_hex` | `text`, like `"AA 55 0D"` | error if not hex, or without a port |
+//! | `send_text` | `text`, `ending`: `"crlf"`, `"lf"`, `"cr"` or `"none"` | error without a port, or while not connected |
+//! | `send_hex` | `text`, like `"AA 55 0D"` | error if not hex, without a port, or while not connected |
 //! | `set_view` | `mode`: `"auto"`, `"text"` or `"hex"` | |
 //! | `clear` | | |
-//! | `start_log` | `folder` | success or failure appears as an `info` line, and in `logPath` |
+//! | `start_log` | `folder` | error with the reason if no log is running afterwards |
 //! | `stop_log` | | |
 //! | `default_log_folder` | | string |
 //! | `get_lines` | `first`, `count` | `{ generation, first, lines: Line[] }` |
@@ -24,8 +24,9 @@
 //! | `reset_presses` | | |
 //! | `demo_press` | | presses the pretend board's button |
 //!
-//! With a port chosen but not connected, sending, Find speed and a speed the port refuses
-//! succeed here and say what happened in an `info` line.
+//! What goes wrong later, in the connection or the log, appears as an `info` line and in the
+//! snapshot's `notice`: a port that does not open, a lost connection, a speed the port refuses, or
+//! something not sent because the connection was lost at that moment.
 //!
 //! The folder dialog is the dialog plugin's `open`, not a command of this app.
 //!
@@ -64,7 +65,8 @@
 //!     best: { baud: number, percent: number } | null,  // null: no speed was convincing
 //!     bytesSeen: number,
 //!     current: number,            // the speed in use
-//!   } | null                      // stays until clear_probe_outcome, start_probe or connect
+//!   } | null,                     // stays until clear_probe_outcome, start_probe or connect
+//!   notice: string | null         // the text of the latest info line; Clear does not remove it
 //! }
 //! ```
 
@@ -135,8 +137,8 @@ pub fn clear(state: State<'_, Shared>) {
 }
 
 #[tauri::command(async)]
-pub fn start_log(state: State<'_, Shared>, folder: String) {
-    lock(&state).start_log(Path::new(&folder));
+pub fn start_log(state: State<'_, Shared>, folder: String) -> Result<(), String> {
+    lock(&state).start_log(Path::new(&folder))
 }
 
 #[tauri::command(async)]

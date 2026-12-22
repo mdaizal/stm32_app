@@ -8,6 +8,8 @@ export interface Option {
 
 export interface PickerOptions {
   label: string;
+  /** The key that opens it, for the tooltip. */
+  key?: string;
   /** Asked each time the list is opened. */
   load(): Promise<{ options: Option[]; note?: string }>;
   choose(value: string): void;
@@ -31,6 +33,7 @@ export function createPicker(settings: PickerOptions) {
     " ",
     detail,
   );
+  if (settings.key) button.title = settings.key;
   const note = h("p", { class: "picker-note" });
   const list = h("ul", { id, role: "listbox", "aria-label": settings.label, tabindex: "-1" });
   const panel = h("div", { class: "picker-panel" }, note, list);

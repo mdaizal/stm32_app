@@ -1,4 +1,4 @@
-import { beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import type { Backend, LinesReply } from "./backend";
 import { ROW_HEIGHT, createLineList, visibleRange } from "./virtual_list";
@@ -8,6 +8,7 @@ const ROWS = 10;
 const H = ROW_HEIGHT;
 
 beforeEach(() => layout(ROWS * H));
+afterEach(() => vi.useRealTimers());
 
 test("visible_range_top_middle_and_end", () => {
   expect(visibleRange(0, 10 * H, H, 0, 50_000)).toEqual({ first: 0, count: 20 });
@@ -208,6 +209,22 @@ test("an_error_is_reported_and_the_next_snapshot_tries_again", async () => {
   list.update(snapshot({ endLine: 2 }));
   await settle();
   expect(texts()).toEqual(["line 0", "line 1"]);
+});
+
+test("after_an_error_an_idle_board_is_asked_again_but_not_in_a_loop", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { list, backend, texts } = mount();
+  backend.getLines.mockRejectedValueOnce("no lines").mockRejectedValueOnce("no lines");
+  list.update(snapshot({ endLine: 1 }));
+  await vi.advanceTimersByTimeAsync(100);
+  expect(backend.getLines).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(backend.getLines).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(backend.getLines).toHaveBeenCalledTimes(3);
+  expect(texts()).toEqual(["line 0"]);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(backend.getLines).toHaveBeenCalledTimes(3);
 });
 
 test("keys_scroll_by_page_and_to_both_ends", async () => {

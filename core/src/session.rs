@@ -9,7 +9,7 @@ use chrono::{Local, TimeDelta};
 
 use crate::capture_log::CaptureLog;
 use crate::line_assembler::LineAssembler;
-use crate::model::{Line, LinkEvent, Time, ViewMode};
+use crate::model::{EventKind, Line, LinkEvent, Time, ViewMode};
 use crate::presses::Presses;
 
 pub const MAX_LINES: usize = 50_000;
@@ -27,6 +27,7 @@ pub struct Session {
     log: Option<CaptureLog>,
     last_flush: Time,
     generation: u64,
+    notice: Option<String>,
 }
 
 impl Session {
@@ -42,10 +43,14 @@ impl Session {
             // Long ago, so that the first tick flushes.
             last_flush: Time::default(),
             generation: 0,
+            notice: None,
         }
     }
 
     pub fn add(&mut self, event: LinkEvent) {
+        if matches!(event.kind, EventKind::Info | EventKind::StreamStart) {
+            self.notice = Some(String::from_utf8_lossy(&event.data).into_owned());
+        }
         self.presses.feed(&event);
         self.assembler.feed(&event, &mut self.lines.finished);
         self.lines.take_finished();
@@ -107,7 +112,8 @@ impl Session {
     }
 
     /// A log already running is stopped first, so that how it ended is reported.
-    pub fn start_log(&mut self, dir: &Path, now: Time) {
+    /// Fails with the reason if no log is running afterwards.
+    pub fn start_log(&mut self, dir: &Path, now: Time) -> Result<(), String> {
         self.stop_log();
         let message = match CaptureLog::new(dir, now) {
             Ok(log) => {
@@ -118,7 +124,12 @@ impl Session {
             }
             Err(error) => format!("Cannot write a log in {}: {error}", dir.display()),
         };
+        // Written to the log too, which may be what fails. Then the notice says so.
         self.add(LinkEvent::info(now, &message));
+        match &self.log {
+            Some(_) => Ok(()),
+            None => Err(self.notice.clone().unwrap_or(message)),
+        }
     }
 
     pub fn stop_log(&mut self) {
@@ -137,6 +148,11 @@ impl Session {
     /// The path of the log files without the extension, while logging.
     pub fn log_path(&self) -> Option<&Path> {
         self.log.as_ref().map(CaptureLog::base_path)
+    }
+
+    /// The text of the latest info line, also if it has been cleared or dropped since.
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
     }
 
     /// The lines numbered `first` to `first + count - 1`, as far as they exist.
@@ -218,7 +234,7 @@ mod tests {
     use chrono::{Local, TimeDelta, TimeZone};
 
     use super::*;
-    use crate::model::{EventKind, LineKind, LinkEvent, Time, ViewMode};
+    use crate::model::LineKind;
 
     /// A fresh folder, removed when the test ends.
     struct TempDir(PathBuf);
@@ -296,7 +312,7 @@ mod tests {
         let dir = TempDir::new();
         let data = noise(5000, &mut 3);
         let mut s = Session::new(ViewMode::Auto);
-        s.start_log(&dir.0, at(0));
+        s.start_log(&dir.0, at(0)).unwrap();
         s.add(rx(&data, 0));
         s.add(rx(b"Temp=1\r\n", 500));
         s.add(event(EventKind::Tx, b"help\r\n", 1000));
@@ -325,11 +341,37 @@ mod tests {
     }
 
     #[test]
+    fn the_notice_is_the_latest_info_text_and_outlives_clear() {
+        let mut s = Session::new(ViewMode::Auto);
+        assert_eq!(s.notice(), None);
+        s.add(LinkEvent::info(at(0), "Cannot open COM5"));
+        s.add(rx(b"data\r\n", 10));
+        assert_eq!(s.notice(), Some("Cannot open COM5"));
+        s.clear();
+        s.set_mode(ViewMode::Hex);
+        assert_eq!(s.notice(), Some("Cannot open COM5"));
+        s.add(LinkEvent::stream_start(at(20), "Connected to COM5"));
+        assert_eq!(s.notice(), Some("Connected to COM5"));
+    }
+
+    #[test]
+    fn a_log_that_cannot_start_is_an_error_with_the_reason() {
+        let dir = TempDir::new();
+        let file = dir.0.join("file");
+        std::fs::write(&file, "").unwrap();
+        let mut s = Session::new(ViewMode::Auto);
+        let reason = s.start_log(&file, at(0)).unwrap_err();
+        assert!(reason.starts_with("Cannot write a log in "), "{reason}");
+        assert_eq!(last(&s), reason);
+        assert_eq!(s.start_log(&dir.0, at(0)), Ok(()));
+    }
+
+    #[test]
     fn start_and_stop_say_where_the_log_is() {
         let dir = TempDir::new();
         let mut s = Session::new(ViewMode::Auto);
         assert_eq!(s.log_path(), None);
-        s.start_log(&dir.0, at(0));
+        s.start_log(&dir.0, at(0)).unwrap();
         let base = s.log_path().unwrap().to_path_buf();
         assert_eq!(base.with_extension("bin"), dir.only("bin"));
         assert_eq!(base.with_extension("log"), dir.only("log"));
@@ -346,11 +388,11 @@ mod tests {
     fn starting_a_second_log_reports_how_the_first_one_ended() {
         let dir = TempDir::new();
         let mut s = Session::new(ViewMode::Auto);
-        s.start_log(&dir.0, at(0));
+        s.start_log(&dir.0, at(0)).unwrap();
         let first = s.log_path().unwrap().display().to_string();
         s.log.as_mut().unwrap().fail_writes();
         s.add(rx(b"abc\n", 0));
-        s.start_log(&dir.0, at(0));
+        s.start_log(&dir.0, at(0)).unwrap();
         let notices: Vec<String> = all(&s).iter().map(|line| line.content()).collect();
         assert!(
             notices[2].starts_with("The log may be incomplete: "),
@@ -366,7 +408,7 @@ mod tests {
         let dir = TempDir::new();
         let mut s = Session::new(ViewMode::Auto);
         for _ in 0..2 {
-            s.start_log(&dir.0, at(0));
+            s.start_log(&dir.0, at(0)).unwrap();
             s.stop_log();
         }
         assert_eq!(dir.files("bin").len(), 2);
@@ -379,7 +421,7 @@ mod tests {
         let file = dir.0.join("not-a-folder");
         std::fs::write(&file, "").unwrap();
         let mut s = Session::new(ViewMode::Auto);
-        s.start_log(&file, at(0));
+        s.start_log(&file, at(0)).unwrap_err();
         assert_eq!(s.log_path(), None);
         assert!(
             last(&s).starts_with("Cannot write a log in "),
@@ -394,7 +436,7 @@ mod tests {
     fn a_failed_write_stops_the_log_and_capture_continues() {
         let dir = TempDir::new();
         let mut s = Session::new(ViewMode::Auto);
-        s.start_log(&dir.0, at(0));
+        s.start_log(&dir.0, at(0)).unwrap();
         s.log.as_mut().unwrap().fail_writes();
         // Larger than the write buffer, so it goes to the file at once.
         s.add(rx(&[b'x'; 100_000], 0));
@@ -408,7 +450,7 @@ mod tests {
     fn a_failed_flush_stops_the_log() {
         let dir = TempDir::new();
         let mut s = Session::new(ViewMode::Auto);
-        s.start_log(&dir.0, at(0));
+        s.start_log(&dir.0, at(0)).unwrap();
         s.log.as_mut().unwrap().fail_writes();
         s.add(rx(b"abc\n", 0));
         s.tick(at(2000));
@@ -420,7 +462,7 @@ mod tests {
     fn stopping_a_log_that_cannot_be_completed_says_so() {
         let dir = TempDir::new();
         let mut s = Session::new(ViewMode::Auto);
-        s.start_log(&dir.0, at(0));
+        s.start_log(&dir.0, at(0)).unwrap();
         s.log.as_mut().unwrap().fail_writes();
         s.add(rx(b"abc\n", 0));
         s.stop_log();
@@ -436,7 +478,7 @@ mod tests {
     fn log_keeps_everything_up_to_a_disconnect() {
         let dir = TempDir::new();
         let mut s = Session::new(ViewMode::Auto);
-        s.start_log(&dir.0, at(0));
+        s.start_log(&dir.0, at(0)).unwrap();
         s.add(rx(b"abc", 0));
         s.add(LinkEvent::info(at(10), "Disconnected from the board"));
         s.tick(at(2010));
@@ -450,7 +492,7 @@ mod tests {
     fn dropping_the_session_completes_the_log() {
         let dir = TempDir::new();
         let mut s = Session::new(ViewMode::Auto);
-        s.start_log(&dir.0, at(0));
+        s.start_log(&dir.0, at(0)).unwrap();
         s.add(rx(b"no newline", 0));
         drop(s);
         assert_eq!(std::fs::read(dir.only("bin")).unwrap(), b"no newline");

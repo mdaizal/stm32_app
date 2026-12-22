@@ -126,10 +126,60 @@ test("other_speed_check_results_use_the_known_wording", () => {
 });
 
 test("progress_of_the_speed_check_is_shown", () => {
-  const { root, show, text } = mount();
+  const { root, show, text, backend } = mount();
   show(snapshot({ probeStatus: "Checking 9600 baud..." }));
   expect(text()).toContain("Checking 9600 baud...");
-  expect(button(root, "Find speed").disabled).toBe(true);
+  const find = button(root, "Find speed");
+  // Not `disabled`, which would drop the focus.
+  expect(find.getAttribute("aria-disabled")).toBe("true");
+  find.click();
+  expect(backend.startProbe).not.toHaveBeenCalled();
+});
+
+test("focus_goes_to_find_speed_when_the_result_disappears", () => {
+  const { root, show } = mount();
+  const outcome = { best: { baud: 115200, percent: 98 }, bytesSeen: 400, current: 9600 };
+  for (const [name, probeOutcome] of [
+    ["Use 115200", outcome],
+    ["Keep 9600", outcome],
+    ["OK", { ...outcome, best: null }],
+  ] as const) {
+    show(snapshot({ probeOutcome }));
+    button(root, name).focus();
+    show(snapshot());
+    expect(document.activeElement, name).toBe(button(root, "Find speed"));
+  }
+});
+
+test("the_result_disappearing_takes_no_focus_from_elsewhere", () => {
+  const { root, show } = mount();
+  show(snapshot({ probeOutcome: { best: null, bytesSeen: 0, current: 9600 } }));
+  const port = root.querySelector("button")!;
+  port.focus();
+  show(snapshot());
+  expect(document.activeElement).toBe(port);
+});
+
+test("the_latest_notice_is_shown_with_its_full_text", () => {
+  const { root, show } = mount();
+  const latest = root.querySelector<HTMLElement>(".latest")!;
+  // Always there, so that nothing moves when a notice comes.
+  show(snapshot());
+  expect(visible(latest)).toBe(true);
+  const notice = "Cannot open COM5: access denied. Another program is probably using it. Retrying";
+  show(snapshot({ connected: false, notice }));
+  expect(latest.textContent).toBe(notice);
+  expect(latest.title).toBe(notice);
+  const watch = new MutationObserver(() => {});
+  watch.observe(latest, { childList: true, characterData: true, subtree: true });
+  show(snapshot({ connected: false, notice, received: 5 }));
+  expect(watch.takeRecords()).toHaveLength(0);
+});
+
+test("port_and_speed_name_their_keys", () => {
+  const { root } = mount();
+  const buttons = [...root.querySelectorAll("button")];
+  expect(buttons.filter((b) => b.title).map((b) => b.title)).toEqual(["F2", "F3"]);
 });
 
 test("command_errors_are_shown", async () => {
