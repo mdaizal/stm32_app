@@ -63,6 +63,8 @@ export function mountBoard(root: HTMLElement, backend: Backend): (snapshot: Snap
     // The time tells too, because a reset and a press can come together.
     if (timesSeen && next.length > 0 && (added > 0 || next[0] !== times[0])) flash();
     timesSeen = true;
+    // A full snapshot repeats them. Rebuilding would lose the selection and the scroll position.
+    if (presses === newest && next.length === times.length && next.every((time, i) => time === times[i])) return;
     const continues =
       added > 0 &&
       times.length > 0 &&

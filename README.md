@@ -21,10 +21,22 @@ Do [Set up on Windows](#set-up-on-windows) once, start the app as under [Run](#r
 
 ## Set up on Windows
 
-Install these four:
+First get the code. With [Git](https://git-scm.com) installed:
 
-1. **Rust**, with [rustup](https://rustup.rs). Keep the default `msvc` toolchain.
-2. **Node.js 22** (22.22.2 or newer), from [nodejs.org](https://nodejs.org).
+```powershell
+git clone https://github.com/mdaizal/stm32_app.git
+```
+
+```powershell
+cd stm32_app
+```
+
+Then install these four:
+
+1. **Rust** 1.94 or newer, with [rustup](https://rustup.rs). Keep the default `msvc` toolchain. If
+   you already have Rust, run `rustup update`.
+2. **Node.js**, from [nodejs.org](https://nodejs.org): 22.22.2 or newer 22, 24.15 or newer 24, or
+   26 and later.
 3. **Visual Studio Build Tools**, from
    [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/).
    Tick **Desktop development with C++**.
@@ -35,6 +47,9 @@ Open a new terminal in this folder and fetch the JavaScript packages:
 ```powershell
 npm install
 ```
+
+If PowerShell refuses with "running scripts is disabled on this system", use Command Prompt
+instead, or type `npm.cmd` wherever this page says `npm`.
 
 For a .NET developer: `cargo` (installed with Rust) is what `dotnet` is to you, `Cargo.toml` is the
 project file, and `npm` is only needed for the window's page.
@@ -126,12 +141,14 @@ the cursor.
   notes such as a disconnect.
 
 **Log folder** picks another place. The app does not remember it after it is closed. A log has no
-size limit; the screen keeps the last 4 MB or 50,000 lines.
+size limit. The screen keeps 50,000 lines; after you change the view, it redraws the most recent
+4 MB of what was received.
 
 ## Nothing on screen?
 
 - **Garbage:** the speed is wrong. With this firmware, choose 115200. With firmware that prints all
   the time, click **Find speed** (it has too little to go on when the board sends only on a press).
+  Choosing a port, a speed or a format cancels it.
 - **Slightly wrong characters:** check the format. In STM32CubeMX, "8 bits (including parity)" with
   even parity is **7E1**, and "9 bits (including parity)" is **8E1**.
 - **Silence:** this firmware only sends when the button is pressed. Check that the port is the

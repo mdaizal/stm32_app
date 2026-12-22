@@ -24,6 +24,9 @@
 //! | `reset_presses` | | |
 //! | `demo_press` | | presses the pretend board's button |
 //!
+//! `connect`, `set_baud`, `set_format` and `start_probe` cancel a running speed check, unless
+//! they return an error. A cancelled check gives no `probeOutcome`.
+//!
 //! What goes wrong later, in the connection or the log, appears as an `info` line and in the
 //! snapshot's `notice`: a port that does not open, a lost connection, a speed the port refuses, or
 //! something not sent because the connection was lost at that moment.

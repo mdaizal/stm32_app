@@ -2,6 +2,10 @@
 resolver = "3"
 members = ["core", "src-tauri"]
 
+[workspace.package]
+# What the newest dependency, tauri-plugin-dialog, needs.
+rust-version = "1.94"
+
 # A view change re-renders up to 4 MB, which unoptimised takes so long that `tauri dev` looks hung.
 [profile.dev.package.stm32-core]
 opt-level = 3

@@ -48,7 +48,7 @@ enum Command {
 /// Where a speed check leaves its result.
 #[derive(Default)]
 struct ProbeSlot {
-    /// The number of the newest check whose result is still wanted.
+    /// The number of the newest check that is still wanted. Any other one stops.
     wanted: u64,
     outcome: Option<ProbeOutcome>,
 }
@@ -129,21 +129,26 @@ impl LinkWorker {
         self.command(Command::Send(data));
     }
 
-    /// The result of an earlier speed check, finished or not, is dropped: it was another port's.
+    /// A running speed check is cancelled, and the result of a finished one is dropped: it was
+    /// another port's.
     pub fn set_port(&self, port: String) {
         self.discard_probe_outcome();
         self.command(Command::SetPort(port));
     }
 
+    /// A running speed check is cancelled.
     pub fn set_baud(&self, baud: u32) {
+        self.cancel_probe();
         self.command(Command::SetBaud(baud));
     }
 
+    /// A running speed check is cancelled.
     pub fn set_format(&self, format: SerialFormat) {
+        self.cancel_probe();
         self.command(Command::SetFormat(format));
     }
 
-    /// The result of an earlier speed check is dropped.
+    /// A running speed check is cancelled, and the result of a finished one is dropped.
     pub fn start_probe(&self) {
         let number = self.discard_probe_outcome();
         self.command(Command::Probe(number));
@@ -169,6 +174,12 @@ impl LinkWorker {
     /// The result of the last speed check, once.
     pub fn take_probe_outcome(&self) -> Option<ProbeOutcome> {
         lock(&self.shared.probe_outcome).outcome.take()
+    }
+
+    /// Call before sending the command that replaces the check, so that the worker comes to it
+    /// soon.
+    fn cancel_probe(&self) {
+        lock(&self.shared.probe_outcome).wanted += 1;
     }
 
     /// Returns the number for the next speed check.
@@ -383,22 +394,31 @@ impl Worker {
     }
 
     fn probe(&mut self, number: u64) {
+        // Cancelled while it waited its turn.
+        if self.cut_short(number) {
+            return;
+        }
         let Some(mut link) = self.link.take() else {
             self.info("Not connected, so the speed cannot be checked");
             return;
         };
-        let result = self.listen_at_each_speed(link.as_mut());
+        let result = self.listen_at_each_speed(link.as_mut(), number);
         *lock(&self.shared.probe_status) = None;
         self.link = Some(link);
-        // A check cut short has nothing to report.
+        // Closing, so there is no one left to tell.
         if self.stopping() {
             return;
         }
         match result {
             Ok(samples) => {
                 let seen = samples.iter().map(|s| s.data.len()).sum();
+                let how = if self.cut_short(number) {
+                    "cancelled"
+                } else {
+                    "finished"
+                };
                 self.stream_start(&format!(
-                    "Speed check finished. {seen} bytes received during the check are not shown \
+                    "Speed check {how}. {seen} bytes received during the check are not shown \
                      or logged"
                 ));
                 let mut slot = lock(&self.shared.probe_outcome);
@@ -414,19 +434,23 @@ impl Worker {
     }
 
     /// Tries the current speed first and leaves the link at it.
-    fn listen_at_each_speed(&self, link: &mut dyn Link) -> io::Result<Vec<ProbeSample>> {
+    fn listen_at_each_speed(
+        &self,
+        link: &mut dyn Link,
+        number: u64,
+    ) -> io::Result<Vec<ProbeSample>> {
         let original = self.settings.baud;
         let others = COMMON_RATES.into_iter().filter(|&r| r != original);
         let mut samples = Vec::new();
         for baud in std::iter::once(original).chain(others) {
-            if self.stopping() {
+            if self.cut_short(number) {
                 break;
             }
             *lock(&self.shared.probe_status) = Some(format!("Checking {baud} baud..."));
             if link.set_baud(baud).is_err() {
                 continue;
             }
-            let sample = self.listen(link, baud)?;
+            let sample = self.listen(link, baud, number)?;
             let enough = sample.is_convincing() && sample.data.len() >= 64;
             samples.push(sample);
             if enough {
@@ -439,12 +463,15 @@ impl Worker {
         Ok(samples)
     }
 
-    fn listen(&self, link: &mut dyn Link, baud: u32) -> io::Result<ProbeSample> {
+    fn listen(&self, link: &mut dyn Link, baud: u32, number: u64) -> io::Result<ProbeSample> {
         settle_and_discard(link)?;
         let mut data = Vec::new();
         let mut buffer = [0; 256];
         let start = Instant::now();
-        while !self.stopping() && start.elapsed() < self.timing.probe_time && data.len() < 200 {
+        while !self.cut_short(number)
+            && start.elapsed() < self.timing.probe_time
+            && data.len() < 200
+        {
             let n = link.read(&mut buffer)?;
             data.extend_from_slice(&buffer[..n]);
         }
@@ -458,6 +485,11 @@ impl Worker {
 
     fn stopping(&self) -> bool {
         self.shared.stop.load(Relaxed)
+    }
+
+    /// Whether this speed check is to end now.
+    fn cut_short(&self, number: u64) -> bool {
+        self.stopping() || lock(&self.shared.probe_outcome).wanted != number
     }
 
     fn publish_settings(&self) {
@@ -1053,6 +1085,120 @@ mod tests {
         assert!(w.try_read().is_none());
         assert_eq!(w.take_probe_outcome(), None);
         assert_eq!(w.probe_status(), None);
+    }
+
+    /// A silent board, with a speed check that would take more than 20 s, already running.
+    fn checking_a_silent_board(wire: &Arc<Wire>) -> LinkWorker {
+        let w = {
+            let wire = wire.clone();
+            LinkWorker::start(
+                settings(),
+                move |_| Ok(Box::new(FakeLink(wire.clone())) as Box<dyn Link>),
+                Vec::new,
+                Timing {
+                    probe_time: Duration::from_secs(2),
+                    ..quick()
+                },
+            )
+        };
+        read_until(&w, says("Connected"));
+        w.start_probe();
+        wait_for(|| w.probe_status().is_some());
+        w
+    }
+
+    /// Shorter than listening at one speed, so only a cancelled check gets there in time.
+    const PROMPT: Duration = Duration::from_secs(1);
+
+    const CANCELLED: &str =
+        "Speed check cancelled. 0 bytes received during the check are not shown or logged";
+
+    #[test]
+    fn another_port_or_format_cancels_a_running_check() {
+        type Choose = fn(&LinkWorker);
+        let choices: [(Choose, &str); 2] = [
+            (
+                |w| w.set_port("COM6".into()),
+                "Connected to COM6 at 115200 8N1",
+            ),
+            (
+                |w| w.set_format(SerialFormat::parse("8E1").unwrap()),
+                "Connected to COM5 at 115200 8E1",
+            ),
+        ];
+        for (choose, connected) in choices {
+            let wire = Arc::new(Wire::default());
+            let w = checking_a_silent_board(&wire);
+            let start = Instant::now();
+            choose(&w);
+            let seen = read_until(&w, says(connected));
+            assert!(start.elapsed() < PROMPT, "{:?}", start.elapsed());
+            assert_eq!(
+                seen.iter().map(msg).collect::<Vec<_>>(),
+                [CANCELLED, connected]
+            );
+            assert_eq!(wire.bauds.lock().unwrap().last(), Some(&115_200));
+            assert_eq!(w.probe_status(), None);
+            assert_eq!(w.take_probe_outcome(), None);
+        }
+    }
+
+    #[test]
+    fn another_speed_cancels_a_running_check_and_replaces_the_original() {
+        let wire = Arc::new(Wire::default());
+        let w = checking_a_silent_board(&wire);
+        let start = Instant::now();
+        w.set_baud(9600);
+        let seen = read_until(&w, says("Speed is now 9600"));
+        assert!(start.elapsed() < PROMPT, "{:?}", start.elapsed());
+        assert_eq!(
+            seen.iter().map(msg).collect::<Vec<_>>(),
+            [CANCELLED, "Speed is now 9600"]
+        );
+        assert_eq!(*wire.bauds.lock().unwrap(), [115_200, 115_200, 9600]);
+        assert_eq!(w.settings().baud, 9600);
+        assert_eq!(w.probe_status(), None);
+        assert_eq!(w.take_probe_outcome(), None);
+    }
+
+    #[test]
+    fn another_check_cancels_the_running_one_and_starts_over() {
+        let wire = Arc::new(Wire::default());
+        let w = checking_a_silent_board(&wire);
+        let start = Instant::now();
+        w.start_probe();
+        read_until(&w, says(CANCELLED));
+        assert!(start.elapsed() < PROMPT, "{:?}", start.elapsed());
+        wait_for(|| wire.bauds.lock().unwrap().len() >= 3);
+        assert_eq!(*wire.bauds.lock().unwrap(), [115_200; 3]);
+        assert_eq!(w.probe_status(), Some("Checking 115200 baud...".into()));
+    }
+
+    /// A refused speed brings no new stream of its own, so the cancelled check has to.
+    #[test]
+    fn presses_count_after_a_cancelled_check() {
+        let wire = Arc::new(Wire::default());
+        let w = on_wire(&wire);
+        read_until(&w, says("Connected"));
+        wire.incoming
+            .lock()
+            .unwrap()
+            .push_back(b"BUTTON_PRE".to_vec());
+        let mut seen = read_until(&w, |e| e.kind == EventKind::Rx);
+        w.start_probe();
+        wait_for(|| w.probe_status().is_some());
+        w.set_baud(1234);
+        seen.extend(read_until(&w, says("This port does not support 1234")));
+        wire.incoming
+            .lock()
+            .unwrap()
+            .push_back(b"BUTTON_PRESSED\r\n".to_vec());
+        seen.extend(read_until(&w, |e| e.kind == EventKind::Rx));
+
+        let mut presses = Presses::new();
+        assert!(seen.iter().any(|e| msg(e) == CANCELLED));
+        seen.iter().for_each(|e| presses.feed(e));
+        assert_eq!(presses.count(), 1);
     }
 
     #[test]

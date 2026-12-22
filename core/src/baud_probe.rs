@@ -1,7 +1,5 @@
 //! Guesses the speed: at the right one, a board that prints text produces readable bytes.
 
-use serde::Serialize;
-
 use crate::byte_text;
 
 pub const COMMON_RATES: [u32; 12] = [
@@ -33,8 +31,7 @@ impl ProbeSample {
 }
 
 /// The result of a speed check.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ProbeOutcome {
     /// The best speed and how readable it was, if any speed was convincing.
     pub best: Option<(u32, f64)>,

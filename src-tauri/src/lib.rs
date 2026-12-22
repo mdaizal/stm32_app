@@ -53,6 +53,8 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("cannot start the app");
     app.run(|app, event| {
+        // No test covers this wiring, which needs a real window. To check it by hand: connect to
+        // DEMO, start a log, close the window, and see that the `.log` file holds its last lines.
         if let RunEvent::Exit = event {
             lock(&app.state::<Shared>()).shutdown();
         }

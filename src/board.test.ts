@@ -90,6 +90,18 @@ test("new_presses_are_added_without_rebuilding_the_history", () => {
   expect(root.querySelectorAll("li")[2]).toBe(old);
 });
 
+test("the_same_presses_sent_again_leave_the_history_alone", () => {
+  const root = page();
+  const show = mountBoard(root, fakeBackend());
+  // As after starting or stopping a log, which asks for a full snapshot.
+  show(snapshot({ presses: 2, pressTimes: ["b", "a"] }));
+  const rows = [...root.querySelectorAll("li")];
+  show(snapshot({ presses: 2, pressTimes: ["b", "a"] }));
+  const after = root.querySelectorAll("li");
+  expect(after).toHaveLength(2);
+  rows.forEach((row, i) => expect(after[i]).toBe(row));
+});
+
 test("history_keeps_the_latest_1000", () => {
   const root = page();
   const show = mountBoard(root, fakeBackend());
