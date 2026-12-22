@@ -4,14 +4,14 @@ A serial console in a desktop window, made for a Nucleo-H753ZI on its ST-Link US
 does what the [stm32_console](https://github.com/mdaizal/stm32_console) terminal app does: show text
 and binary data, send, pause, log.
 
-![The console, with the pretend board](docs/images/console.png)
+![The console on Windows, connected to a Nucleo-H753ZI: button presses, a sum, and ten random numbers from a seed](docs/images/console.png)
 
 It is built with [Tauri 2](https://tauri.app): the serial port and logging are in Rust, and the
 window is a web page written in TypeScript.
 
-**Tested so far:** on Linux with the pretend board and a virtual serial port. On Windows, every
-release passes the automatic tests and is installed and started once. It has not yet been used with
-the real board.
+**Tested so far:** on Windows with a real Nucleo-H753ZI, connecting, receiving and sending, as in
+the picture. Every release also passes the automatic tests on Windows, and is installed and started
+once. On Linux it was tested with the pretend board and a virtual serial port.
 
 ## Install on Windows
 
@@ -133,7 +133,8 @@ sudo usermod -a -G dialout $USER
    it reconnects by itself.
 3. Keep **115200** and **8N1**, which is what the firmware uses (USART3, the ST-Link's virtual COM
    port).
-4. Press the blue **USER** button. `BUTTON_PRESSED` appears.
+4. Press the blue **USER** button. `BUTTON PRESSED` appears.
+5. Type `12 34`, keep the line ending **CR LF**, and press Enter. The board answers `Sum = 46`.
 
 If Windows shows no COM port for the board, install ST's ST-Link driver (STSW-LINK009, also
 installed with STM32CubeIDE). Only one program can hold the port, so close any serial terminal.
@@ -157,7 +158,8 @@ In the send box, Home and End move the cursor.
 ## Local echo
 
 **Local echo**, below the send box, shows what you send among the received lines. Turn it off if
-your firmware sends back what it receives, or you would see everything twice. That also hides what
+your firmware sends back what it receives, as the one in the picture does, or you see everything
+twice. That also hides what
 you sent before, and turning it on again brings it back. The log always has what was sent. The app
 remembers the choice.
 
@@ -176,12 +178,12 @@ the most recent 4 MB.
 ## Nothing on screen?
 
 - **Garbage:** the speed is wrong. With this firmware, choose 115200. With firmware that prints all
-  the time, click **Find speed** (it has too little to go on when the board sends only on a press).
+  the time, click **Find speed** (it has too little to go on when the board is mostly silent).
   Choosing a port, a speed or a format cancels it.
 - **Slightly wrong characters:** check the format. In STM32CubeMX, "8 bits (including parity)" with
   even parity is **7E1**, and "9 bits (including parity)" is **8E1**.
-- **Silence:** this firmware only sends when the button is pressed. Check that the port is the
-  ST-Link's. With other firmware, check that it prints to USART3.
+- **Silence:** this firmware only sends when the button is pressed or it is sent something. Check
+  that the port is the ST-Link's. With other firmware, check that it prints to USART3.
 - **Access denied:** close other serial programs, such as the one in STM32CubeIDE. On Linux, check
   the `dialout` group above.
 
@@ -189,10 +191,18 @@ Output through SWO or RTT does not use a serial port, so this app cannot show it
 
 ## What the firmware does
 
-- It sends `BUTTON_PRESSED` once for each press of the USER button, and lights the three LEDs while
-  the button is held.
-- It **never reads** what the app sends. Sending works on the app's side, and this firmware ignores it.
-- It does not filter contact bounce, so one press can sometimes send two lines.
+The firmware is not part of this project. The one in the picture does this:
+
+| You | It answers |
+|---|---|
+| press the USER button | `BUTTON PRESSED` |
+| send `12 12` | `Sum = 24` |
+| send `xor --seed=123456789 --o=10 --hex=no` | ten xorshift random numbers, starting from that seed |
+
+It also sends back each line it receives, and then a reminder of what it understands.
+
+Version 0.2.0 of the app still says below the send box that the firmware does not read what is sent.
+That was true of an earlier firmware, and can be ignored.
 
 ## Project layout
 
