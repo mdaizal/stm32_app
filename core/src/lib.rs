@@ -2,6 +2,7 @@
 
 pub mod baud_probe;
 pub mod byte_text;
+pub mod capture_log;
 pub mod demo_link;
 pub mod hex_input;
 pub mod line_assembler;
@@ -11,4 +12,5 @@ pub mod model;
 pub mod port_finder;
 pub mod presses;
 pub mod serial_link;
+pub mod session;
 pub mod uart_sim;
