@@ -1,8 +1,6 @@
 //! A pretend board that mixes text, binary frames and awkward bytes. It runs at 115200 baud.
 
 use std::io;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -13,33 +11,15 @@ use crate::uart_sim;
 pub const DEMO_PORT: &str = "DEMO";
 pub const BOARD_BAUD: u32 = 115_200;
 
-/// Short enough that every listening time of a speed check gets a message, long enough that a
-/// press is easy to spot. Each message on its own is enough to recognise the speed.
+/// Short enough that every listening time of a speed check gets a message, long enough to read
+/// along. Each message on its own is enough to recognise the speed.
 pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(1);
 
 const FIRST_MESSAGE: Duration = Duration::from_millis(200);
-const PRESS: &[u8] = b"BUTTON_PRESSED\r\n";
-
-/// The demo board's USER button. Clones press the same button.
-#[derive(Clone, Debug, Default)]
-pub struct DemoButton(Arc<AtomicUsize>);
-
-impl DemoButton {
-    pub fn press(&self) {
-        self.0.fetch_add(1, Relaxed);
-    }
-
-    fn take(&self) -> bool {
-        self.0
-            .fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1))
-            .is_ok()
-    }
-}
 
 pub struct DemoLink {
     baud: u32,
     interval: Duration,
-    button: DemoButton,
     started: Instant,
     next: Instant,
     /// Received bytes that have not been read yet.
@@ -49,13 +29,11 @@ pub struct DemoLink {
 }
 
 impl DemoLink {
-    pub fn new(baud: u32, button: DemoButton) -> Self {
-        Self::with_interval(baud, button, DEFAULT_INTERVAL)
+    pub fn new(baud: u32) -> Self {
+        Self::with_interval(baud, DEFAULT_INTERVAL)
     }
 
-    pub fn with_interval(baud: u32, button: DemoButton, interval: Duration) -> Self {
-        // As with a real port, presses made while it was closed are lost.
-        button.0.store(0, Relaxed);
+    pub fn with_interval(baud: u32, interval: Duration) -> Self {
         let started = Instant::now();
         let seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -63,7 +41,6 @@ impl DemoLink {
         Self {
             baud,
             interval,
-            button,
             started,
             next: started + FIRST_MESSAGE,
             unread: Vec::new(),
@@ -97,7 +74,7 @@ impl DemoLink {
                 .into_bytes();
                 message.extend([0xAA, 0x55, 0x05]);
                 message.extend((0..5).map(|_| self.random(256) as u8));
-                // Ends the line, so that a press that follows is a line of its own.
+                // Ends the line, so that what follows is a line of its own.
                 message.extend(b"\r\n");
                 message
             }
@@ -105,9 +82,11 @@ impl DemoLink {
                 .to_vec(),
             6 => b"Temp=24.6\xB0C (a Latin-1 degree sign, which is a byte that is not valid UTF-8)\r\n"
                 .to_vec(),
-            _ => {
+            n => {
                 let [a, b, c, d] = [0; 4].map(|_| self.random(4096));
-                format!("[{ms:>6}] ADC ch0={a:4} ch1={b:4} ch2={c:4} ch3={d:4} state=RUN err=0\r\n")
+                // What the Nucleo's firmware sends when its button is pressed.
+                let press = if n == 5 { "BUTTON_PRESSED\r\n" } else { "" };
+                format!("[{ms:>6}] ADC ch0={a:4} ch1={b:4} ch2={c:4} ch3={d:4} state=RUN err=0\r\n{press}")
                     .into_bytes()
             }
         }
@@ -122,9 +101,7 @@ impl Link for DemoLink {
 
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         if self.unread.is_empty() {
-            let sent = if self.button.take() {
-                PRESS.to_vec()
-            } else if Instant::now() >= self.next {
+            let sent = if Instant::now() >= self.next {
                 self.next = Instant::now() + self.interval;
                 self.next_message()
             } else {
@@ -181,42 +158,15 @@ mod tests {
     const QUIET: Duration = Duration::from_secs(3600);
 
     #[test]
-    fn demo_press_sends_exactly_what_the_firmware_sends() {
-        let button = DemoButton::default();
-        let mut link = DemoLink::with_interval(BOARD_BAUD, button.clone(), QUIET);
-        button.press();
-        let seen = read_until(&mut link, |d| contains(d, b"BUTTON_PRESSED\r\n"));
-        assert_eq!(seen, b"BUTTON_PRESSED\r\n");
-    }
-
-    #[test]
-    fn each_press_is_sent_once_and_old_ones_not_after_reopening() {
-        let button = DemoButton::default();
-        button.press();
-        let mut link = DemoLink::with_interval(BOARD_BAUD, button.clone(), QUIET);
-        button.press();
-        button.press();
-        let seen = read_until(&mut link, |d| d.len() >= 32);
-        assert_eq!(seen, b"BUTTON_PRESSED\r\nBUTTON_PRESSED\r\n");
-        assert_eq!(link.read(&mut [0; 64]).unwrap(), 0);
-    }
-
-    #[test]
-    fn at_a_wrong_speed_a_press_arrives_garbled() {
-        let button = DemoButton::default();
-        let mut link = DemoLink::with_interval(9600, button.clone(), QUIET);
-        button.press();
-        let expected = uart_sim::receive(b"BUTTON_PRESSED\r\n", BOARD_BAUD, 9600);
-        assert!(!expected.is_empty() && !contains(&expected, b"BUTTON"));
-        assert_eq!(
-            read_until(&mut link, |d| d.len() >= expected.len()),
-            expected
-        );
+    fn at_a_wrong_speed_messages_arrive_garbled() {
+        let mut link = DemoLink::with_interval(9600, QUIET);
+        let seen = read_until(&mut link, |d| !d.is_empty());
+        assert!(!contains(&seen, b"ADC"), "{seen:?}");
     }
 
     #[test]
     fn what_is_sent_to_the_board_is_ignored() {
-        let mut link = DemoLink::with_interval(BOARD_BAUD, DemoButton::default(), QUIET);
+        let mut link = DemoLink::with_interval(BOARD_BAUD, QUIET);
         link.write(b"hello\r\n").unwrap();
         let start = Instant::now();
         while start.elapsed() < Duration::from_millis(400) {
@@ -227,7 +177,7 @@ mod tests {
     }
 
     fn messages(count: usize, seed: u64) -> Vec<Vec<u8>> {
-        let mut link = DemoLink::new(BOARD_BAUD, DemoButton::default());
+        let mut link = DemoLink::new(BOARD_BAUD);
         link.random = seed;
         (0..count).map(|_| link.next_message()).collect()
     }
@@ -262,7 +212,13 @@ mod tests {
     #[test]
     fn the_messages_include_binary_and_awkward_bytes() {
         let all = messages(8, 7).concat();
-        for part in [&b"\xAA\x55"[..], b"\x1b[33m", b"\xB0", "°C".as_bytes()] {
+        for part in [
+            &b"\xAA\x55"[..],
+            b"\x1b[33m",
+            b"\xB0",
+            "°C".as_bytes(),
+            b"\r\nBUTTON_PRESSED\r\n",
+        ] {
             assert!(contains(&all, part), "{part:?}");
         }
     }

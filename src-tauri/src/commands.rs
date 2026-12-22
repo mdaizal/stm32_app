@@ -15,14 +15,13 @@
 //! | `send_text` | `text`, `ending`: `"crlf"`, `"lf"`, `"cr"` or `"none"` | error without a port, or while not connected |
 //! | `send_hex` | `text`, like `"AA 55 0D"` | error if not hex, without a port, or while not connected |
 //! | `set_view` | `mode`: `"auto"`, `"text"` or `"hex"` | |
+//! | `set_echo` | `on` (boolean) | shows or hides sent lines, also earlier ones |
 //! | `clear` | | |
 //! | `start_log` | `folder` | error with the reason if no log is running afterwards |
 //! | `stop_log` | | |
 //! | `default_log_folder` | | string |
 //! | `get_lines` | `first`, `count` | `{ generation, first, lines: Line[] }` |
 //! | `get_snapshot` | | a full `Snapshot` |
-//! | `reset_presses` | | |
-//! | `demo_press` | | presses the pretend board's button |
 //!
 //! `connect`, `set_baud`, `set_format` and `start_probe` cancel a running speed check, unless
 //! they return an error. A cancelled check gives no `probeOutcome`.
@@ -41,12 +40,10 @@
 //!
 //! Emitted when something changed, at most every 50 ms.
 //!
-//! To start: listen first, then call `get_snapshot`, and merge like this. If no event arrived
-//! before the reply, take the reply. Otherwise keep the state of the events, and take only
-//! `pressTimes` from the reply, and only if no event has carried them yet. A reply can be older
-//! than an event that overtook it, so it must not replace one. Discarding it loses nothing:
-//! `get_snapshot` makes the app forget what it last emitted, so a full snapshot, with
-//! `pressTimes`, is emitted after the reply was made, within 50 ms, even if nothing changes.
+//! To start: listen first, then call `get_snapshot`, and take the reply only if no event arrived
+//! before it. A reply can be older than an event that overtook it, so it must not replace one.
+//! Discarding it loses nothing: `get_snapshot` makes the app forget what it last emitted, so
+//! another snapshot is emitted after the reply was made, even if nothing changes.
 //!
 //! ```text
 //! {
@@ -56,13 +53,12 @@
 //!   connected: boolean,
 //!   received: number,             // bytes
 //!   view: "auto" | "text" | "hex",
+//!   echo: boolean,                // whether sent lines are shown; the log always has them
 //!   logPath: string | null,       // without ".bin" / ".log"; null when not logging
 //!   generation: number,           // changes when line numbers start over
 //!   firstLine: number,            // oldest line kept
 //!   endLine: number,              // one past the newest
 //!   preview: Line[],              // received but not yet a finished line
-//!   presses: number,
-//!   pressTimes: string[] | null,  // newest first, at most 1000; null = unchanged
 //!   probeStatus: string | null,   // set while Find speed runs
 //!   probeOutcome: {
 //!     best: { baud: number, percent: number } | null,  // null: no speed was convincing
@@ -135,6 +131,11 @@ pub fn set_view(state: State<'_, Shared>, mode: String) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
+pub fn set_echo(state: State<'_, Shared>, on: bool) {
+    lock(&state).set_echo(on);
+}
+
+#[tauri::command(async)]
 pub fn clear(state: State<'_, Shared>) {
     lock(&state).clear();
 }
@@ -169,14 +170,4 @@ pub fn get_lines(state: State<'_, Shared>, first: u64, count: usize) -> LinesRep
 #[tauri::command(async)]
 pub fn get_snapshot(state: State<'_, Shared>) -> Snapshot {
     lock(&state).get_snapshot()
-}
-
-#[tauri::command(async)]
-pub fn reset_presses(state: State<'_, Shared>) {
-    lock(&state).reset_presses();
-}
-
-#[tauri::command(async)]
-pub fn demo_press(state: State<'_, Shared>) {
-    lock(&state).demo_press();
 }

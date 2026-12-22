@@ -43,6 +43,3 @@ export function createNotice() {
   };
   return { element, show, run };
 }
-
-/** On the page, and not in a hidden tab. */
-export const isShown = (element: Element) => element.isConnected && element.closest("[hidden]") === null;

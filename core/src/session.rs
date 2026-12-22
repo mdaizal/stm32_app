@@ -1,5 +1,4 @@
-//! Everything received so far, as raw events and as lines in the current view, plus the press
-//! count and the log.
+//! Everything received so far, as raw events and as lines in the current view, plus the log.
 
 use std::collections::VecDeque;
 use std::io;
@@ -10,7 +9,6 @@ use chrono::{Local, TimeDelta};
 use crate::capture_log::CaptureLog;
 use crate::line_assembler::LineAssembler;
 use crate::model::{EventKind, Line, LinkEvent, Time, ViewMode};
-use crate::presses::Presses;
 
 pub const MAX_LINES: usize = 50_000;
 pub const MAX_HISTORY_BYTES: usize = 4 << 20;
@@ -19,11 +17,12 @@ const FLUSH_EVERY: TimeDelta = TimeDelta::seconds(1);
 
 pub struct Session {
     mode: ViewMode,
+    /// Whether sent data is among the lines. The log always has it.
+    echo: bool,
     history: VecDeque<LinkEvent>,
     history_bytes: usize,
     lines: Lines,
     assembler: LineAssembler,
-    presses: Presses,
     log: Option<CaptureLog>,
     last_flush: Time,
     generation: u64,
@@ -34,11 +33,11 @@ impl Session {
     pub fn new(mode: ViewMode) -> Self {
         Self {
             mode,
+            echo: true,
             history: VecDeque::new(),
             history_bytes: 0,
             lines: Lines::default(),
             assembler: LineAssembler::new(mode),
-            presses: Presses::new(),
             log: None,
             // Long ago, so that the first tick flushes.
             last_flush: Time::default(),
@@ -48,12 +47,10 @@ impl Session {
     }
 
     pub fn add(&mut self, event: LinkEvent) {
-        if matches!(event.kind, EventKind::Info | EventKind::StreamStart) {
+        if event.kind == EventKind::Info {
             self.notice = Some(String::from_utf8_lossy(&event.data).into_owned());
         }
-        self.presses.feed(&event);
-        self.assembler.feed(&event, &mut self.lines.finished);
-        self.lines.take_finished();
+        self.show(&event);
         let written = self.log.as_mut().map(|log| log.write(&event));
 
         self.history_bytes += event.data.len();
@@ -95,20 +92,46 @@ impl Session {
     /// Switches the view and re-renders the history with it.
     pub fn set_mode(&mut self, mode: ViewMode) {
         self.mode = mode;
-        self.generation += 1;
-        self.lines = Lines::default();
-        self.assembler = LineAssembler::new(mode);
-        for event in &self.history {
-            self.assembler.feed(event, &mut self.lines.finished);
-            self.lines.take_finished();
+        self.render_again();
+    }
+
+    pub fn echo(&self) -> bool {
+        self.echo
+    }
+
+    /// Shows or hides sent data, also what was sent before.
+    pub fn set_echo(&mut self, on: bool) {
+        if self.echo != on {
+            self.echo = on;
+            self.render_again();
         }
     }
 
-    /// Forgets what was received. The press count and the log carry on.
+    fn render_again(&mut self) {
+        self.generation += 1;
+        self.lines = Lines::default();
+        self.assembler = LineAssembler::new(self.mode);
+        let history = std::mem::take(&mut self.history);
+        for event in &history {
+            self.show(event);
+        }
+        self.history = history;
+    }
+
+    fn show(&mut self, event: &LinkEvent) {
+        // Not given to the assembler at all, or sending would cut a line being received in two.
+        if event.kind == EventKind::Tx && !self.echo {
+            return;
+        }
+        self.assembler.feed(event, &mut self.lines.finished);
+        self.lines.take_finished();
+    }
+
+    /// Forgets what was received. The log carries on.
     pub fn clear(&mut self) {
         self.history.clear();
         self.history_bytes = 0;
-        self.set_mode(self.mode);
+        self.render_again();
     }
 
     /// A log already running is stopped first, so that how it ended is reported.
@@ -184,14 +207,6 @@ impl Session {
     /// What has arrived but is not a finished line yet.
     pub fn preview(&self) -> Vec<Line> {
         self.assembler.preview()
-    }
-
-    pub fn presses(&self) -> &Presses {
-        &self.presses
-    }
-
-    pub fn presses_mut(&mut self) -> &mut Presses {
-        &mut self.presses
     }
 
     fn log_failed(&mut self, error: io::Error) {
@@ -316,7 +331,7 @@ mod tests {
         s.add(rx(&data, 0));
         s.add(rx(b"Temp=1\r\n", 500));
         s.add(event(EventKind::Tx, b"help\r\n", 1000));
-        s.add(LinkEvent::stream_start(at(1500), "Connected"));
+        s.add(LinkEvent::info(at(1500), "Connected"));
         s.add(rx(b"no newline", 2000));
         s.stop_log();
         assert_eq!(
@@ -350,7 +365,7 @@ mod tests {
         s.clear();
         s.set_mode(ViewMode::Hex);
         assert_eq!(s.notice(), Some("Cannot open COM5"));
-        s.add(LinkEvent::stream_start(at(20), "Connected to COM5"));
+        s.add(LinkEvent::info(at(20), "Connected to COM5"));
         assert_eq!(s.notice(), Some("Connected to COM5"));
     }
 
@@ -536,17 +551,50 @@ mod tests {
     }
 
     #[test]
-    fn clear_and_view_change_keep_the_press_count() {
+    fn without_echo_sent_data_is_only_in_the_log() {
+        let dir = TempDir::new();
         let mut s = Session::new(ViewMode::Auto);
-        s.add(rx(b"BUTTON_PRESSED\r\n", 0));
-        assert_eq!(s.presses().count(), 1);
-        s.set_mode(ViewMode::Hex);
-        s.set_mode(ViewMode::Auto);
-        assert_eq!(s.presses().count(), 1);
-        s.clear();
-        assert_eq!(s.presses().count(), 1);
-        s.presses_mut().reset();
-        assert_eq!(s.presses().count(), 0);
+        assert!(s.echo());
+        s.set_echo(false);
+        s.start_log(&dir.0, at(0)).unwrap();
+        s.add(event(EventKind::Tx, b"help\r\n", 10));
+        assert!(all(&s).iter().all(|l| l.kind != LineKind::Sent));
+        s.stop_log();
+        let log = std::fs::read_to_string(dir.only("log")).unwrap();
+        assert!(log.contains("SENT help"), "{log}");
+    }
+
+    #[test]
+    fn switching_echo_hides_and_shows_what_was_already_sent() {
+        let mut s = Session::new(ViewMode::Auto);
+        s.add(rx(b"one\n", 0));
+        s.add(event(EventKind::Tx, b"help", 10));
+        s.add(rx(b"two\n", 20));
+        let texts = |s: &Session| -> Vec<String> { all(s).iter().map(|l| l.content()).collect() };
+        assert_eq!(texts(&s), ["one", "help", "two"]);
+        let generation = s.generation();
+        s.set_echo(false);
+        assert_eq!(texts(&s), ["one", "two"]);
+        assert!(s.generation() > generation);
+        s.set_mode(ViewMode::Text);
+        assert_eq!(texts(&s), ["one", "two"]);
+        s.set_echo(true);
+        assert_eq!(texts(&s), ["one", "help", "two"]);
+        // Setting what is already set must not make the screen start over.
+        let generation = s.generation();
+        s.set_echo(true);
+        assert_eq!(s.generation(), generation);
+    }
+
+    #[test]
+    fn without_echo_sending_does_not_break_a_line_being_received() {
+        let mut s = Session::new(ViewMode::Auto);
+        s.set_echo(false);
+        s.add(rx(b"Temp=", 0));
+        s.add(event(EventKind::Tx, b"x", 5));
+        s.add(rx(b"24\n", 10));
+        assert_eq!(last(&s), "Temp=24");
+        assert_eq!(all(&s).len(), 1);
     }
 
     #[test]

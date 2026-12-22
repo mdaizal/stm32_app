@@ -316,8 +316,7 @@ impl Worker {
         if accepted {
             self.settings.baud = baud;
             self.publish_settings();
-            // What was read at the old speed may be garbage with no line ending.
-            self.stream_start(&format!("Speed is now {baud}"));
+            self.info(&format!("Speed is now {baud}"));
             return;
         }
         self.info(&format!(
@@ -356,7 +355,7 @@ impl Worker {
                 self.waiting_after_loss = false;
                 let LinkSettings { port, baud, format } = &self.settings;
                 let notice = format!("Connected to {port} at {baud} {format}");
-                self.stream_start(&notice);
+                self.info(&notice);
                 true
             }
             Err(e) => {
@@ -417,7 +416,7 @@ impl Worker {
                 } else {
                     "finished"
                 };
-                self.stream_start(&format!(
+                self.info(&format!(
                     "Speed check {how}. {seen} bytes received during the check are not shown \
                      or logged"
                 ));
@@ -496,10 +495,6 @@ impl Worker {
         *lock(&self.shared.settings) = self.settings.clone();
     }
 
-    fn stream_start(&self, message: &str) {
-        self.emit(LinkEvent::stream_start(Local::now(), message));
-    }
-
     fn info(&self, message: &str) {
         self.emit(LinkEvent::info(Local::now(), message));
     }
@@ -547,9 +542,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::demo_link::{BOARD_BAUD, DemoButton, DemoLink};
-    use crate::presses::Presses;
-    use crate::uart_sim;
+    use crate::demo_link::{BOARD_BAUD, DemoLink};
     use std::collections::VecDeque;
     use std::time::Instant;
 
@@ -696,7 +689,6 @@ mod tests {
 
         let seen = read_until(&w, says("Connected"));
         assert_eq!(msg(&seen[0]), "Connected to COM5 at 115200 8N1");
-        assert_eq!(seen[0].kind, EventKind::StreamStart);
         assert!(w.is_connected());
         first.unplugged.store(true, Relaxed);
         let seen = read_until(&w, says("Disconnected"));
@@ -733,8 +725,7 @@ mod tests {
             quick(),
         );
         let seen = read_until(&w, says("Connected"));
-        let kinds: Vec<_> = seen.iter().map(|e| e.kind).collect();
-        assert_eq!(kinds, [EventKind::Info, EventKind::StreamStart]);
+        assert_eq!(seen.len(), 2);
         assert!(msg(&seen[0]).starts_with("Cannot open COM5: access denied. Another program"));
         assert!(msg(&seen[0]).ends_with(". Retrying"));
         assert!(w.try_read().is_none());
@@ -829,10 +820,8 @@ mod tests {
         w.set_format(SerialFormat::parse("8E1").unwrap());
         let seen = read_until(&w, says("Connected to COM5 at 115200 8E1"));
         assert_eq!(seen.len(), 1);
-        assert_eq!(seen[0].kind, EventKind::StreamStart);
         w.set_port("COM6".into());
-        let seen = read_until(&w, says("Connected to COM6"));
-        assert_eq!(seen[0].kind, EventKind::StreamStart);
+        read_until(&w, says("Connected to COM6"));
         assert_eq!(
             *opened.lock().unwrap(),
             ["COM5 8N1", "COM5 8E1", "COM6 8E1"]
@@ -847,11 +836,7 @@ mod tests {
                 ..settings()
             },
             |s| {
-                let demo = DemoLink::with_interval(
-                    s.baud,
-                    DemoButton::default(),
-                    Duration::from_millis(20),
-                );
+                let demo = DemoLink::with_interval(s.baud, Duration::from_millis(20));
                 Ok(Box::new(demo) as Box<dyn Link>)
             },
             Vec::new,
@@ -878,14 +863,13 @@ mod tests {
             .into_iter()
             .map(|delay| {
                 thread::spawn(move || {
-                    let button = DemoButton::default();
                     let w = LinkWorker::start(
                         LinkSettings {
                             baud: 9600,
                             ..settings()
                         },
                         move |s| {
-                            let demo = DemoLink::new(s.baud, button.clone());
+                            let demo = DemoLink::new(s.baud);
                             Ok(Box::new(demo) as Box<dyn Link>)
                         },
                         Vec::new,
@@ -930,32 +914,10 @@ mod tests {
         );
         assert_eq!(outcome_of(&w).bytes_seen, 6);
         assert_eq!(w.bytes_received(), 0);
-        assert_eq!(seen.last().unwrap().kind, EventKind::StreamStart);
         assert_eq!(wire.bauds.lock().unwrap().last(), Some(&115_200));
         let restored = wire.baud_set_at.lock().unwrap().unwrap();
         let discarded = wire.discarded_at.lock().unwrap().unwrap();
         assert!(discarded.duration_since(restored) >= Duration::from_millis(30));
-    }
-
-    #[test]
-    fn a_press_garbled_at_the_wrong_speed_does_not_hide_the_next_one() {
-        const PRESS: &[u8] = b"BUTTON_PRESSED\r\n";
-        let garbled = uart_sim::receive(PRESS, BOARD_BAUD, 19_200);
-        assert!(!garbled.is_empty() && !garbled.contains(&b'\n'));
-        let wire = Arc::new(Wire::default());
-        let w = on_wire(&wire);
-        w.set_baud(19_200);
-        let mut seen = read_until(&w, says("Speed is now 19200"));
-        wire.incoming.lock().unwrap().push_back(garbled.clone());
-        seen.extend(read_until(&w, |e| e.kind == EventKind::Rx));
-        w.set_baud(BOARD_BAUD);
-        seen.extend(read_until(&w, says("Speed is now 115200")));
-        wire.incoming.lock().unwrap().push_back(PRESS.to_vec());
-        seen.extend(read_until(&w, |e| e.data == PRESS));
-
-        let mut presses = Presses::new();
-        seen.iter().for_each(|e| presses.feed(e));
-        assert_eq!(presses.count(), 1);
     }
 
     /// Two adapters that report the same id, on COM5 and COM7.
@@ -1043,7 +1005,7 @@ mod tests {
         );
         thread::sleep(Duration::from_millis(350));
         let opened = std::iter::from_fn(|| w.try_read())
-            .filter(|e| e.kind == EventKind::StreamStart)
+            .filter(|e| msg(e).starts_with("Connected to "))
             .count();
         let limit = start.elapsed().as_millis() / 100 + 1;
         assert!(opened as u128 <= limit, "{opened} opens, limit {limit}");
@@ -1172,33 +1134,6 @@ mod tests {
         wait_for(|| wire.bauds.lock().unwrap().len() >= 3);
         assert_eq!(*wire.bauds.lock().unwrap(), [115_200; 3]);
         assert_eq!(w.probe_status(), Some("Checking 115200 baud...".into()));
-    }
-
-    /// A refused speed brings no new stream of its own, so the cancelled check has to.
-    #[test]
-    fn presses_count_after_a_cancelled_check() {
-        let wire = Arc::new(Wire::default());
-        let w = on_wire(&wire);
-        read_until(&w, says("Connected"));
-        wire.incoming
-            .lock()
-            .unwrap()
-            .push_back(b"BUTTON_PRE".to_vec());
-        let mut seen = read_until(&w, |e| e.kind == EventKind::Rx);
-        w.start_probe();
-        wait_for(|| w.probe_status().is_some());
-        w.set_baud(1234);
-        seen.extend(read_until(&w, says("This port does not support 1234")));
-        wire.incoming
-            .lock()
-            .unwrap()
-            .push_back(b"BUTTON_PRESSED\r\n".to_vec());
-        seen.extend(read_until(&w, |e| e.kind == EventKind::Rx));
-
-        let mut presses = Presses::new();
-        assert!(seen.iter().any(|e| msg(e) == CANCELLED));
-        seen.iter().for_each(|e| presses.feed(e));
-        assert_eq!(presses.count(), 1);
     }
 
     #[test]

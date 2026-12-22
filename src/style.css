@@ -1,5 +1,5 @@
-/* The colours are the board's: white solder mask, navy silkscreen, the blue USER button and the
-   green, yellow and red LEDs. The top bar stays navy in both themes. */
+/* The colours are the board's: white solder mask, navy silkscreen, and the blue of its button
+   and the green, yellow and red of its LEDs. The top bar stays navy in both themes. */
 :root {
   color-scheme: light;
   --bench: #e6ebef;
@@ -10,7 +10,6 @@
   --muted: #51657a;
   --blue: #0b5cb8;
   --blue-ink: #ffffff;
-  --green: #0c6b38;
   --red: #b3222b;
   --red-wash: #fdeced;
   --blue-wash: #e2eefb;
@@ -23,13 +22,6 @@
   --bar-edge: #6d8aac;
   --bar-green: #58d68a;
   --bar-yellow: #ffd44d;
-
-  --housing: #ccd4db;
-  --housing-edge: #8c99a5;
-  --cap: #1565c0;
-  --cap-edge: #0c3f7c;
-  --cap-lit: #55b4ff;
-  --glow: #8fcdff;
 
   /* Bahnschrift is the DIN lettering of instrument panels, and comes with Windows. */
   --sans: Bahnschrift, "DIN Alternate", "Noto Sans", "DejaVu Sans", system-ui, sans-serif;
@@ -47,19 +39,12 @@
     --muted: #a3b7ca;
     --blue: #7dbdff;
     --blue-ink: #06213f;
-    --green: #6bdc99;
     --red: #ff9a9f;
     --red-wash: #452029;
     --blue-wash: #1b3e63;
     --yellow-wash: #43391a;
     --hex: #dbaaf0;
     --bar: #02162f;
-    --housing: #5b6b7a;
-    --housing-edge: #8797a6;
-    --cap: #1a62b3;
-    --cap-edge: #0a2f5c;
-    --cap-lit: #8fd0ff;
-    --glow: #4fa9f5;
   }
 }
 
@@ -124,7 +109,7 @@ button {
   white-space: nowrap;
 }
 
-/* :where, so that the primary buttons and the tabs keep their own colours. */
+/* :where, so that the primary buttons keep their own colour. */
 button:where(:hover:enabled:not([aria-disabled="true"])) {
   background: var(--blue-wash);
 }
@@ -450,225 +435,18 @@ header {
   background: var(--yellow-wash);
 }
 
-/* Tabs */
-
-.tabs {
-  display: flex;
-  gap: 4px;
-  padding: 10px 16px 0;
-  border-bottom: 1px solid var(--edge);
-}
-
-.tabs button {
-  height: 34px;
-  margin-bottom: -1px;
-  padding: 0 18px;
-  border-color: transparent;
-  border-radius: 4px 4px 0 0;
-  background: transparent;
-  color: var(--muted);
-  font-size: 15px;
-}
-
-.tabs button[aria-selected="true"] {
-  border-color: var(--edge) var(--edge) var(--mask);
-  background: var(--mask);
-  color: var(--ink);
-  box-shadow: inset 0 3px var(--blue);
-}
-
-.tab-log {
-  margin-left: 6px;
-  color: var(--red);
-}
-
-.tab-log::before {
-  content: "";
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  margin-right: 5px;
-  border-radius: 50%;
-  background: currentColor;
-}
-
-main,
-[role="tabpanel"],
-.board,
-.console {
-  flex: 1;
-  min-height: 0;
-}
+/* Console */
 
 main {
   display: flex;
+  flex: 1;
+  min-height: 0;
   background: var(--mask);
 }
 
-[role="tabpanel"] {
-  display: flex;
-  min-width: 0;
-}
-
-/* Board */
-
-.board {
-  display: grid;
-  grid-template-columns: minmax(270px, 2fr) 3fr;
-}
-
-.bench {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: safe center;
-  gap: clamp(12px, 3vh, 28px);
-  min-height: 0;
-  overflow-y: auto;
-  padding: 16px;
-  border-right: 1px solid var(--edge);
-}
-
-.user-button {
-  --size: clamp(116px, 26vh, 190px);
-  display: grid;
-  justify-items: center;
-  gap: 10px;
-}
-
-/* The tactile switch on the board: a metal housing with a rivet in each corner, and the cap. */
-.switch {
-  display: grid;
-  place-items: center;
-  width: var(--size);
-  height: var(--size);
-  border: 2px solid var(--housing-edge);
-  border-radius: 10px;
-  background:
-    radial-gradient(circle at 11% 11%, var(--housing-edge) 4.5%, transparent 5%),
-    radial-gradient(circle at 89% 11%, var(--housing-edge) 4.5%, transparent 5%),
-    radial-gradient(circle at 11% 89%, var(--housing-edge) 4.5%, transparent 5%),
-    radial-gradient(circle at 89% 89%, var(--housing-edge) 4.5%, transparent 5%),
-    var(--housing);
-}
-
-.cap {
-  width: 66%;
-  height: 66%;
-  border: 3px solid var(--cap-edge);
-  border-radius: 50%;
-  background: var(--cap);
-  box-shadow:
-    0 5px 0 var(--cap-edge),
-    0 0 0 0 transparent;
-}
-
-.flash .cap {
-  animation: flash 0.5s;
-}
-
-/* Dark for the first moment, so that a press during a flash shows as another one. */
-@keyframes flash {
-  0%,
-  7% {
-    background: var(--cap);
-    box-shadow:
-      0 5px 0 var(--cap-edge),
-      0 0 0 0 transparent;
-    transform: none;
-  }
-
-  8%,
-  45% {
-    background: var(--cap-lit);
-    box-shadow:
-      0 1px 0 var(--cap-edge),
-      0 0 0 11px var(--glow);
-    transform: translateY(4px);
-  }
-}
-
-.silkscreen {
-  color: var(--muted);
-  letter-spacing: 0.06em;
-}
-
-.tally {
-  min-height: 84px;
-  text-align: center;
-}
-
-.count {
-  font-size: clamp(38px, 8vh, 56px);
-  font-variant-numeric: tabular-nums;
-  line-height: 1.1;
-}
-
-.unit {
-  font-size: 20px;
-}
-
-.last {
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.bench .actions {
-  justify-content: center;
-}
-
-.history {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-}
-
-.presses {
-  flex: 1;
-  overflow-y: auto;
-  padding: 8px 0;
-  list-style: none;
-  user-select: text;
-}
-
-.presses:focus-visible,
-.lines:focus-visible {
-  outline-offset: -3px;
-}
-
-.presses li {
-  display: flex;
-  gap: 24px;
-  padding: 3px 24px;
-  font: 14px/22px var(--mono);
-}
-
-.presses li:first-child {
-  background: var(--blue-wash);
-}
-
-.presses .number {
-  min-width: 5ch;
-  color: var(--muted);
-  text-align: right;
-}
-
-.empty {
-  max-width: 44ch;
-  margin: auto;
-  padding: 24px;
-}
-
-.empty-title {
-  margin-bottom: 6px;
-  font-size: 20px;
-}
-
-/* Console */
-
 .console {
   display: flex;
+  flex: 1;
   flex-direction: column;
   min-width: 0;
 }
@@ -724,6 +502,10 @@ main {
   font: 13px/var(--row) var(--mono);
   user-select: text;
   cursor: text;
+}
+
+.lines:focus-visible {
+  outline-offset: -3px;
 }
 
 .lines.paused {
@@ -804,9 +586,26 @@ main {
   white-space: nowrap;
 }
 
-.hint {
+.below-send {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 24px;
   padding: 0 16px 10px;
   color: var(--muted);
+}
+
+.echo {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+}
+
+.echo input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--blue);
 }
 
 /* The labels stay for screen readers. */
@@ -817,15 +616,5 @@ main {
     height: 1px;
     overflow: hidden;
     clip-path: inset(50%);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .flash .cap {
-    background: var(--cap-lit);
-    box-shadow:
-      0 5px 0 var(--cap-edge),
-      0 0 0 11px var(--glow);
-    animation: none;
   }
 }

@@ -1,27 +1,34 @@
 # STM32 App
 
-A desktop window for a Nucleo-H753ZI on its ST-Link USB serial port. It shows each press of the
-board's USER button, and does what the [stm32_console](https://github.com/mdaizal/stm32_console)
-terminal app does: show text and binary data, send, pause, log.
+A serial console in a desktop window, made for a Nucleo-H753ZI on its ST-Link USB serial port. It
+does what the [stm32_console](https://github.com/mdaizal/stm32_console) terminal app does: show text
+and binary data, send, pause, log.
 
-![The Board tab after three presses](docs/images/board.png)
+![The console, with the pretend board](docs/images/console.png)
 
-![The Console tab, with the pretend board](docs/images/console.png)
+It is built with [Tauri 2](https://tauri.app): the serial port and logging are in Rust, and the
+window is a web page written in TypeScript.
 
-It is built with [Tauri 2](https://tauri.app): the serial port, press counting and logging are in
-Rust, and the window is a web page written in TypeScript.
+**Tested so far:** on Linux with the pretend board and a virtual serial port. On Windows, every
+release passes the automatic tests and is installed and started once. It has not yet been used with
+the real board.
 
-**Tested so far:** on Linux only, with the pretend board and a virtual serial port. It has not yet
-been run on Windows, or with the real board.
+## Install on Windows
 
-## Try it without a board
+1. Open the [latest release](https://github.com/mdaizal/stm32_app/releases/latest) and download the
+   file ending in `-setup.exe`.
+2. Run it. It installs for the current user and needs no administrator rights.
+3. The installer is not signed, so Windows may show "Windows protected your PC". Choose **More
+   info**, then **Run anyway**.
 
-Do [Set up on Windows](#set-up-on-windows) once, start the app as under [Run](#run), choose
-**DEMO** in the Port list, and click **Press the button** on the Board tab.
+The other PC needs nothing else: no Rust, no Node.js. If WebView2 is missing, which is rare, the
+installer downloads it. To remove the app, use **Installed apps** in Windows' settings.
 
-## Set up on Windows
+To try it without a board, choose **DEMO** in the Port list.
 
-First get the code. With [Git](https://git-scm.com) installed:
+## Set up for development
+
+Only needed to change the app. First get the code. With [Git](https://git-scm.com) installed:
 
 ```powershell
 git clone https://github.com/mdaizal/stm32_app.git
@@ -74,12 +81,28 @@ The results are in `target\release`, at the top of the project:
 | File | What it is |
 |---|---|
 | `target\release\stm32-app.exe` | The app itself. It runs without installing |
-| `target\release\bundle\nsis\STM32 App_0.1.0_x64-setup.exe` | Installer |
-| `target\release\bundle\msi\STM32 App_0.1.0_x64_en-US.msi` | MSI installer |
+| `target\release\bundle\nsis\STM32 App_0.2.0_x64-setup.exe` | Installer |
+| `target\release\bundle\msi\STM32 App_0.2.0_x64_en-US.msi` | MSI installer |
 
 The first build downloads the installer tools. The installers are not signed, so Windows may warn
 before running one. If the MSI step fails with `failed to run light.exe`, turn on **VBSCRIPT** in
 Windows' optional features.
+
+### Publish a new version
+
+GitHub builds the installers, see `.github/workflows/windows.yml`. Set the new version in
+`src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `package.json`, run `npm install` and
+`cargo check` to update the lock files, and commit and push. Then push a tag with that version:
+
+```powershell
+git tag v0.2.1
+```
+
+```powershell
+git push origin v0.2.1
+```
+
+After about a quarter of an hour the release is on the Releases page.
 
 ## Linux
 
@@ -110,7 +133,7 @@ sudo usermod -a -G dialout $USER
    it reconnects by itself.
 3. Keep **115200** and **8N1**, which is what the firmware uses (USART3, the ST-Link's virtual COM
    port).
-4. Press the blue **USER** button.
+4. Press the blue **USER** button. `BUTTON_PRESSED` appears.
 
 If Windows shows no COM port for the board, install ST's ST-Link driver (STSW-LINK009, also
 installed with STM32CubeIDE). Only one program can hold the port, so close any serial terminal.
@@ -129,8 +152,14 @@ installed with STM32CubeIDE). Only one program can hold the port, so close any s
 | Ctrl+L | Clear |
 | Enter | Send what is typed |
 
-F4, F5, F7, Ctrl+L and the scroll keys work on the Console tab. In the send box, Home and End move
-the cursor.
+In the send box, Home and End move the cursor.
+
+## Local echo
+
+**Local echo**, below the send box, shows what you send among the received lines. Turn it off if
+your firmware sends back what it receives, or you would see everything twice. That also hides what
+you sent before, and turning it on again brings it back. The log always has what was sent. The app
+remembers the choice.
 
 ## Logs
 
@@ -141,8 +170,8 @@ the cursor.
   notes such as a disconnect.
 
 **Log folder** picks another place. The app does not remember it after it is closed. A log has no
-size limit. The screen keeps 50,000 lines; after you change the view, it redraws the most recent
-4 MB of what was received.
+size limit. The screen keeps 50,000 lines; after you change the view or local echo, it redraws
+the most recent 4 MB.
 
 ## Nothing on screen?
 
@@ -163,14 +192,13 @@ Output through SWO or RTT does not use a serial port, so this app cannot show it
 - It sends `BUTTON_PRESSED` once for each press of the USER button, and lights the three LEDs while
   the button is held.
 - It **never reads** what the app sends. Sending works on the app's side, and this firmware ignores it.
-- It does not filter contact bounce, so one press can sometimes count twice. The app counts every
-  line, because it cannot tell bounce from a quick second press.
+- It does not filter contact bounce, so one press can sometimes send two lines.
 
 ## Project layout
 
 | Folder | Contents |
 |---|---|
-| `core/` | Rust library with the serial port, lines, press counting and logs. No Tauri in it |
+| `core/` | Rust library with the serial port, lines and logs. No Tauri in it |
 | `src-tauri/` | The window, and the commands the page calls (`src/commands.rs` describes them) |
 | `src/` | The page, in TypeScript without a framework |
 

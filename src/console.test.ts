@@ -5,7 +5,10 @@ import { mountConsole } from "./console";
 import { ROW_HEIGHT } from "./virtual_list";
 import { button, deferred, fakeBackend, layout, line, page, press, settle, snapshot, visible } from "./testing";
 
-beforeEach(() => layout(10 * ROW_HEIGHT));
+beforeEach(() => {
+  layout(10 * ROW_HEIGHT);
+  localStorage.clear();
+});
 
 function mount(change: Partial<Backend> = {}) {
   const root = page();
@@ -98,33 +101,55 @@ test("f4_goes_through_the_views", async () => {
   expect(backend.setView.mock.calls).toEqual([["text"], ["hex"]]);
 });
 
+const echoBox = (root: Element) => root.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+
+test("local_echo_is_on_until_switched_off", async () => {
+  const { root, show, backend } = mount();
+  show(snapshot());
+  await settle();
+  expect(echoBox(root).labels![0].textContent).toContain("Local echo");
+  expect(echoBox(root).checked).toBe(true);
+  expect(backend.setEcho).not.toHaveBeenCalled();
+  echoBox(root).click();
+  // A snapshot from before the change must not undo it on screen.
+  show(snapshot({ echo: true }));
+  expect(echoBox(root).checked).toBe(false);
+  await settle();
+  expect(backend.setEcho.mock.calls).toEqual([[false]]);
+});
+
+test("local_echo_is_remembered_for_the_next_start", async () => {
+  echoBox(mount().root).click();
+  await settle();
+  const second = mount();
+  second.show(snapshot({ echo: true }));
+  await settle();
+  expect(second.backend.setEcho.mock.calls).toEqual([[false]]);
+  second.show(snapshot({ echo: false }));
+  expect(echoBox(second.root).checked).toBe(false);
+  echoBox(second.root).click();
+  await settle();
+  const third = mount();
+  await settle();
+  expect(echoBox(third.root).checked).toBe(true);
+  expect(third.backend.setEcho).not.toHaveBeenCalled();
+});
+
+test("local_echo_that_cannot_be_changed_goes_back", async () => {
+  const { root, show, alert } = mount({ setEcho: async () => Promise.reject("no backend") });
+  show(snapshot());
+  echoBox(root).click();
+  await settle();
+  expect(alert().textContent).toContain("no backend");
+  show(snapshot({ echo: true }));
+  expect(echoBox(root).checked).toBe(true);
+});
+
 test("ctrl_l_clears", async () => {
   const { backend } = mount();
   press(document, "l", { ctrlKey: true });
   await settle();
   expect(backend.clear).toHaveBeenCalledOnce();
-});
-
-test("keys_do_nothing_while_the_tab_is_hidden", async () => {
-  const { root, backend } = mount();
-  root.hidden = true;
-  press(document, "l", { ctrlKey: true });
-  press(document, "F4");
-  press(document, "F5");
-  press(document, "F7");
-  await settle();
-  expect(backend.clear).not.toHaveBeenCalled();
-  expect(backend.setView).not.toHaveBeenCalled();
-  expect(root.querySelector("[aria-pressed]")!.getAttribute("aria-pressed")).toBe("false");
-  expect(root.querySelector("select")!.value).toBe("crlf");
-});
-
-test("f6_works_while_the_tab_is_hidden", async () => {
-  const { root, backend } = mount();
-  root.hidden = true;
-  press(document, "F6");
-  await settle();
-  expect(backend.startLog).toHaveBeenCalledOnce();
 });
 
 test("f6_twice_starts_one_log_and_later_stops_it", async () => {

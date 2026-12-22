@@ -30,14 +30,13 @@ pub fn run() {
             commands::send_text,
             commands::send_hex,
             commands::set_view,
+            commands::set_echo,
             commands::clear,
             commands::start_log,
             commands::stop_log,
             commands::default_log_folder,
             commands::get_lines,
             commands::get_snapshot,
-            commands::reset_presses,
-            commands::demo_press,
         ])
         .setup(|app| {
             let app = app.handle().clone();

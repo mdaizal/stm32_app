@@ -1,0 +1,94 @@
+# Tests the app on Windows and builds its installers. A tag like v0.2.0 also publishes them as a
+# release; the tag must match the version in src-tauri/tauri.conf.json.
+name: Windows
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check that the tag matches the version
+        if: github.ref_type == 'tag'
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_NAME -ne "v$version") { throw "The tag is $env:GITHUB_REF_NAME, the version $version" }
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Update Rust
+        run: rustup update stable --no-self-update
+
+      - run: npm ci
+
+      - run: npm test
+
+      # Before the Rust tests, because the window's code takes in the built page.
+      - run: npm run build
+
+      - run: cargo test --workspace --locked
+
+      - run: npm run tauri build -- -- --locked
+
+      - name: Install it and start it
+        timeout-minutes: 5
+        run: |
+          $setup = Get-Item target/release/bundle/nsis/*-setup.exe
+          Start-Process $setup -ArgumentList /S -Wait
+          $app = Start-Process "$env:LOCALAPPDATA\STM32 App\stm32-app.exe" -PassThru
+          Start-Sleep 15
+          $app.Refresh()
+          if ($app.HasExited) { throw "The app ended with $($app.ExitCode)" }
+          if ($app.MainWindowTitle -ne "STM32 App") { throw "No window, only '$($app.MainWindowTitle)'" }
+          if (-not $app.Responding) { throw "The window does not respond" }
+          $null = $app.CloseMainWindow()
+          if (-not $app.WaitForExit(10000)) { throw "The app did not close" }
+          if ($app.ExitCode -ne 0) { throw "The app ended with $($app.ExitCode)" }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installers
+          path: |
+            target/release/bundle/nsis/*-setup.exe
+            target/release/bundle/msi/*.msi
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: installers
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cat > notes.md <<'END'
+          **To install:** download the file ending in `-setup.exe` below and run it. It needs no
+          administrator rights. The installer is not signed, so Windows may show "Windows protected
+          your PC"; choose **More info**, then **Run anyway**.
+
+          The `.msi` is for installing for all users, and is not needed otherwise.
+          END
+          find . -name '*-setup.exe' -o -name '*.msi' | tr '\n' '\0' |
+            xargs -0 gh release create "$GITHUB_REF_NAME" --verify-tag --title "STM32 App ${GITHUB_REF_NAME#v}" \
+              --notes-file notes.md --generate-notes

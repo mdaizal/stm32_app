@@ -1,9 +1,11 @@
 import { DEMO_PORT, type Backend, type Ending, type Snapshot, type View } from "./backend";
-import { actionButton, createNotice, h, isShown } from "./dom";
+import { actionButton, createNotice, h } from "./dom";
 import { createLineList, type ScrollKey } from "./virtual_list";
 
 const VIEWS: [View, string][] = [["auto", "Auto"], ["text", "Text"], ["hex", "Hex"]];
 const ENDINGS: [Ending, string][] = [["crlf", "CR LF"], ["lf", "LF"], ["cr", "CR"], ["none", "None"]];
+/** Where the page remembers that local echo is off. */
+const ECHO_KEY = "local-echo";
 
 /** A row of choices of which one is on. */
 function choices<T extends string>(label: string, name: string, entries: [T, string][], change: (value: T) => void) {
@@ -19,32 +21,44 @@ function choices<T extends string>(label: string, name: string, entries: [T, str
   return { element, set };
 }
 
-/** `logNotice` shows what goes wrong with the log. The F6 key also works while this tab is hidden. */
-export function mountConsole(
-  root: HTMLElement,
-  backend: Backend,
-  logNotice?: ReturnType<typeof createNotice>,
-): (snapshot: Snapshot) => void {
+export function mountConsole(root: HTMLElement, backend: Backend): (snapshot: Snapshot) => void {
   const notice = createNotice();
-  const runLog = (logNotice ?? notice).run;
 
-  // View. Changes are sent one after the other, and snapshots from before the last one ignored.
-  let view: View = "auto";
+  // Changes to what the lines show are sent one after the other, and what snapshots say about
+  // them is ignored until the last one is done.
   let changing = 0;
   let changes = Promise.resolve();
+  function change(action: () => Promise<void>) {
+    changing++;
+    changes = changes
+      .then(() => notice.run(action))
+      .then(() => {
+        changing--;
+      });
+  }
+
+  // View.
+  let view: View = "auto";
   const viewChoices = choices("View", "view", VIEWS, setView);
   viewChoices.element.title = "F4";
   viewChoices.set(view);
   function setView(next: View) {
     view = next;
     viewChoices.set(next);
-    changing++;
-    changes = changes
-      .then(() => notice.run(() => backend.setView(next)))
-      .then(() => {
-        changing--;
-      });
+    change(() => backend.setView(next));
   }
+
+  // Local echo. The backend starts with it on.
+  const echo = h("input", { type: "checkbox" });
+  echo.checked = localStorage.getItem(ECHO_KEY) !== "off";
+  if (!echo.checked) change(() => backend.setEcho(false));
+  echo.addEventListener("change", () => {
+    const on = echo.checked;
+    change(async () => {
+      await backend.setEcho(on);
+      localStorage.setItem(ECHO_KEY, on ? "on" : "off");
+    });
+  });
 
   // Lines.
   const lines = h("div", { class: "lines", tabindex: "0", role: "region", "aria-label": "Received and sent lines" });
@@ -69,7 +83,7 @@ export function mountConsole(
   let folder: string | null = null;
   const log = actionButton("Start log", toggleLog, { title: "F6" });
   const chooseFolder = actionButton("Log folder", () =>
-    void runLog(async () => {
+    void notice.run(async () => {
       folder ??= await backend.defaultLogFolder();
       folder = (await backend.chooseFolder(folder)) ?? folder;
       showLog();
@@ -80,7 +94,7 @@ export function mountConsole(
   function toggleLog() {
     if (switchingLog) return;
     switchingLog = true;
-    void runLog(async () => {
+    void notice.run(async () => {
       if (logPath !== null) {
         await backend.stopLog();
       } else {
@@ -151,7 +165,8 @@ export function mountConsole(
         sending = false;
       });
   });
-  const hint = h("p", { class: "hint" }, "The board's current firmware does not read what is sent.");
+  const echoLabel = h("label", { class: "echo", title: "Show what you send among the received lines" }, echo, "Local echo");
+  const hint = h("p", {}, "The board's current firmware does not read what is sent.");
 
   root.append(
     h(
@@ -171,14 +186,12 @@ export function mountConsole(
       h("div", { class: "screen" }, lines, back),
       notice.element,
       form,
-      hint,
+      h("div", { class: "below-send" }, echoLabel, hint),
     ),
   );
 
   document.addEventListener("keydown", (event) => {
     if (!root.isConnected || event.defaultPrevented || event.altKey || event.metaKey) return;
-    if (event.key === "F6" && !event.ctrlKey && !event.shiftKey && !event.repeat) toggleLog();
-    if (!isShown(root)) return;
     if (event.ctrlKey) {
       if (event.key.toLowerCase() === "l" && !event.shiftKey) {
         event.preventDefault();
@@ -193,6 +206,9 @@ export function mountConsole(
         break;
       case "F5":
         list.setPaused(!list.paused);
+        break;
+      case "F6":
+        if (!event.repeat) toggleLog();
         break;
       case "F7":
         if (!hex) ending.selectedIndex = (ending.selectedIndex + 1) % ENDINGS.length;
@@ -211,9 +227,12 @@ export function mountConsole(
   });
 
   return (snapshot) => {
-    if (changing === 0 && snapshot.view !== view) {
-      view = snapshot.view;
-      viewChoices.set(view);
+    if (changing === 0) {
+      if (snapshot.view !== view) {
+        view = snapshot.view;
+        viewChoices.set(view);
+      }
+      echo.checked = snapshot.echo;
     }
     if (snapshot.logPath !== logPath) {
       logPath = snapshot.logPath;

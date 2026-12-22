@@ -29,28 +29,17 @@ test("listens_before_asking", async () => {
 
 test("reply_is_taken_when_no_event_came_first", async () => {
   const { reply, seen, done } = start();
-  const first = snapshot({ presses: 1, pressTimes: ["a"] });
+  const first = snapshot({ received: 1 });
   reply.resolve(first);
   await done;
   expect(seen).toEqual([first]);
 });
 
-test("event_before_the_reply_wins_and_only_press_times_are_added", async () => {
+test("event_before_the_reply_wins", async () => {
   const { reply, seen, done, emit } = start();
   await settle();
-  emit(snapshot({ received: 20, pressTimes: null }));
-  reply.resolve(snapshot({ received: 10, connected: false, pressTimes: ["a"] }));
+  emit(snapshot({ received: 20 }));
+  reply.resolve(snapshot({ received: 10, connected: false }));
   await done;
-  expect(seen.at(-1)).toEqual(snapshot({ received: 20, pressTimes: ["a"] }));
-});
-
-test("press_times_of_an_event_are_not_replaced_by_the_reply", async () => {
-  const { reply, seen, done, emit } = start();
-  await settle();
-  emit(snapshot({ presses: 2, pressTimes: ["b", "a"] }));
-  emit(snapshot({ presses: 2, received: 30, pressTimes: null }));
-  reply.resolve(snapshot({ presses: 1, pressTimes: ["a"] }));
-  await done;
-  expect(seen).toHaveLength(2);
-  expect(seen[1].received).toBe(30);
+  expect(seen).toEqual([snapshot({ received: 20 })]);
 });

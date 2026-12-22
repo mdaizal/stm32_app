@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use chrono::Local;
 use serde::Serialize;
 use stm32_core::baud_probe::ProbeOutcome;
-use stm32_core::demo_link::{DEMO_PORT, DemoButton, DemoLink};
+use stm32_core::demo_link::{DEMO_PORT, DemoLink};
 use stm32_core::hex_input;
 use stm32_core::link::{Link, LinkSettings, SerialFormat};
 use stm32_core::link_worker::{LinkWorker, Timing};
@@ -62,27 +62,23 @@ pub struct Snapshot {
     pub connected: bool,
     pub received: u64,
     pub view: ViewMode,
+    /// Whether sent data is shown.
+    pub echo: bool,
     pub log_path: Option<String>,
     pub generation: u64,
     pub first_line: u64,
     pub end_line: u64,
     pub preview: Vec<LineView>,
-    pub presses: u64,
-    /// Newest first. `None` in an emitted snapshot when unchanged.
-    pub press_times: Option<Vec<String>>,
     pub probe_status: Option<String>,
     pub probe_outcome: Option<ProbeView>,
     /// The text of the latest info line.
     pub notice: Option<String>,
 }
 
-/// Differs whenever the press history does.
-type PressKey = (u64, Option<Time>);
-
 struct Emitted {
     at: Instant,
-    /// The snapshot without the press times. `None` once forgotten, so that the next is full.
-    state: Option<(Snapshot, PressKey)>,
+    /// `None` once forgotten, so that the next is emitted even if nothing changed.
+    state: Option<Snapshot>,
 }
 
 pub struct AppState {
@@ -91,7 +87,6 @@ pub struct AppState {
     /// Speed and format to connect with; once there is a worker, its settings count.
     baud: u32,
     format: SerialFormat,
-    button: DemoButton,
     /// The result of a speed check that the screen has not cleared yet.
     probe: Option<ProbeOutcome>,
     emitted: Option<Emitted>,
@@ -118,7 +113,6 @@ impl AppState {
             worker: None,
             baud: 115_200,
             format: SerialFormat::default(),
-            button: DemoButton::default(),
             probe: None,
             emitted: None,
             closed: false,
@@ -144,7 +138,6 @@ impl AppState {
             worker.set_port(port.into());
             return;
         }
-        let button = self.button.clone();
         let settings = LinkSettings {
             port: port.into(),
             baud: self.baud,
@@ -152,9 +145,9 @@ impl AppState {
         };
         self.worker = Some(LinkWorker::start(
             settings,
-            move |settings| {
+            |settings| {
                 Ok(if settings.port == DEMO_PORT {
-                    Box::new(DemoLink::new(settings.baud, button.clone())) as Box<dyn Link>
+                    Box::new(DemoLink::new(settings.baud)) as Box<dyn Link>
                 } else {
                     Box::new(SerialLink::open(settings)?)
                 })
@@ -249,6 +242,10 @@ impl AppState {
         Ok(())
     }
 
+    pub fn set_echo(&mut self, on: bool) {
+        self.session.set_echo(on);
+    }
+
     pub fn clear(&mut self) {
         self.session.clear();
     }
@@ -263,14 +260,6 @@ impl AppState {
 
     pub fn stop_log(&mut self) {
         self.session.stop_log();
-    }
-
-    pub fn reset_presses(&mut self) {
-        self.session.presses_mut().reset();
-    }
-
-    pub fn demo_press(&self) {
-        self.button.press();
     }
 
     /// The lines from `first` to `first + count - 1`, as far as they exist.
@@ -289,15 +278,8 @@ impl AppState {
         }
     }
 
-    pub fn snapshot(&self) -> Snapshot {
-        Snapshot {
-            press_times: Some(self.press_times()),
-            ..self.snapshot_without_times()
-        }
-    }
-
-    /// A full snapshot for the screen to start from. The pump forgets what it last emitted, so
-    /// a full one follows as an event, and a reply that was out of date does not stay.
+    /// A snapshot for the screen to start from. The pump forgets what it last emitted, so
+    /// one follows as an event, and a reply that was out of date does not stay.
     pub fn get_snapshot(&mut self) -> Snapshot {
         if let Some(emitted) = &mut self.emitted {
             emitted.state = None;
@@ -323,18 +305,15 @@ impl AppState {
         {
             return None;
         }
-        let mut snapshot = self.snapshot_without_times();
-        let presses = self.press_key();
+        let snapshot = self.snapshot();
         let last = self.emitted.as_ref().and_then(|e| e.state.as_ref());
-        let presses_changed = last.is_none_or(|(_, last)| *last != presses);
-        if !presses_changed && last.is_some_and(|(last, _)| *last == snapshot) {
+        if last == Some(&snapshot) {
             return None;
         }
         self.emitted = Some(Emitted {
             at: now,
-            state: Some((snapshot.clone(), presses)),
+            state: Some(snapshot.clone()),
         });
-        snapshot.press_times = presses_changed.then(|| self.press_times());
         Some(snapshot)
     }
 
@@ -359,7 +338,7 @@ impl AppState {
         }
     }
 
-    fn snapshot_without_times(&self) -> Snapshot {
+    pub fn snapshot(&self) -> Snapshot {
         let settings = self.worker.as_ref().map(LinkWorker::settings);
         let (baud, format) = settings
             .as_ref()
@@ -372,13 +351,12 @@ impl AppState {
             connected: worker.is_some_and(LinkWorker::is_connected),
             received: worker.map_or(0, LinkWorker::bytes_received),
             view: self.session.mode(),
+            echo: self.session.echo(),
             log_path: self.session.log_path().map(|p| p.display().to_string()),
             generation: self.session.generation(),
             first_line: self.session.first_line(),
             end_line: self.session.end_line(),
             preview: self.session.preview().iter().map(view).collect(),
-            presses: self.session.presses().count(),
-            press_times: None,
             probe_status: worker.and_then(LinkWorker::probe_status),
             probe_outcome: self.probe.map(|outcome| ProbeView {
                 best: outcome.best.map(|(baud, readable)| BestSpeed {
@@ -390,15 +368,6 @@ impl AppState {
             }),
             notice: self.session.notice().map(Into::into),
         }
-    }
-
-    fn press_key(&self) -> PressKey {
-        let presses = self.session.presses();
-        (presses.count(), presses.history().next().copied())
-    }
-
-    fn press_times(&self) -> Vec<String> {
-        self.session.presses().history().map(clock).collect()
     }
 }
 
@@ -489,18 +458,6 @@ mod tests {
     }
 
     #[test]
-    fn demo_press_reaches_the_snapshot() {
-        let mut app = demo();
-        app.demo_press();
-        pump_until(&mut app, "press", |a| a.snapshot().presses == 1);
-        let times = app.snapshot().press_times.unwrap();
-        assert_eq!(times.len(), 1);
-        app.reset_presses();
-        assert_eq!(app.snapshot().presses, 0);
-        assert_eq!(app.snapshot().press_times, Some(vec![]));
-    }
-
-    #[test]
     fn send_text_adds_the_ending() {
         let mut app = demo();
         for (ending, sent) in [
@@ -522,6 +479,20 @@ mod tests {
             app.send_text("x", "tab"),
             Err("'tab' is not a line ending, use crlf, lf, cr or none".into())
         );
+    }
+
+    #[test]
+    fn sent_text_is_not_shown_without_echo() {
+        let mut app = demo();
+        app.set_echo(false);
+        assert!(!app.snapshot().echo);
+        app.send_text("quiet", "crlf").unwrap();
+        // Commands are done in order, so this notice comes after the text was sent.
+        app.set_baud(9600).unwrap();
+        pump_until(&mut app, "speed", |a| shows(a, "Speed is now 9600"));
+        assert!(!shows(&app, "quiet"));
+        app.set_echo(true);
+        assert!(shows(&app, "quiet"));
     }
 
     #[test]
@@ -780,27 +751,21 @@ mod tests {
     }
 
     #[test]
-    fn snapshots_are_throttled_and_carry_press_times_only_when_changed() {
+    fn snapshots_are_throttled_and_only_sent_on_a_change() {
         let mut app = AppState::new();
         let t = Instant::now();
         let ms = Duration::from_millis;
-        assert_eq!(app.pump(t).unwrap().press_times, Some(vec![]));
+        assert!(app.pump(t).is_some());
         assert_eq!(app.pump(t + ms(100)), None);
         app.set_baud(9600).unwrap();
-        assert_eq!(app.pump(t + ms(110)).unwrap().press_times, None);
+        assert_eq!(app.pump(t + ms(110)).unwrap().baud, 9600);
         app.set_baud(4800).unwrap();
         assert_eq!(app.pump(t + ms(159)), None);
         assert_eq!(app.pump(t + ms(160)).unwrap().baud, 4800);
-        app.session.add(LinkEvent {
-            time: chrono::Local::now(),
-            kind: stm32_core::model::EventKind::Rx,
-            data: b"BUTTON_PRESSED\r\n".to_vec(),
-        });
-        assert_eq!(app.pump(t + ms(300)).unwrap().press_times.unwrap().len(), 1);
     }
 
     #[test]
-    fn get_snapshot_makes_the_next_pump_emit_a_full_snapshot_once() {
+    fn get_snapshot_makes_the_next_pump_emit_a_snapshot_once() {
         let mut app = AppState::new();
         let t = Instant::now();
         let ms = Duration::from_millis;
@@ -828,9 +793,7 @@ mod tests {
 
     #[test]
     fn json_has_the_names_the_screen_reads() {
-        let mut app = demo();
-        app.demo_press();
-        pump_until(&mut app, "press", |a| a.snapshot().presses == 1);
+        let app = demo();
         let json = serde_json::to_value(app.snapshot()).unwrap();
         let mut keys: Vec<&str> = json
             .as_object()
@@ -844,6 +807,7 @@ mod tests {
             [
                 "baud",
                 "connected",
+                "echo",
                 "endLine",
                 "firstLine",
                 "format",
@@ -851,8 +815,6 @@ mod tests {
                 "logPath",
                 "notice",
                 "port",
-                "pressTimes",
-                "presses",
                 "preview",
                 "probeOutcome",
                 "probeStatus",
@@ -861,15 +823,15 @@ mod tests {
             ]
         );
         assert_eq!(json["view"], "auto");
-        let time = json["pressTimes"][0].as_str().unwrap();
-        chrono::NaiveTime::parse_from_str(time, "%H:%M:%S%.3f").unwrap();
-        assert_eq!(time.len(), "12:00:00.000".len());
+        assert_eq!(json["echo"], true);
 
         let lines = serde_json::to_value(app.get_lines(0, 1)).unwrap();
         assert_eq!(lines["generation"], 0);
         assert_eq!(lines["first"], 0);
         assert_eq!(lines["lines"][0]["kind"], "info");
-        assert!(lines["lines"][0]["time"].is_string());
+        let time = lines["lines"][0]["time"].as_str().unwrap();
+        chrono::NaiveTime::parse_from_str(time, "%H:%M:%S%.3f").unwrap();
+        assert_eq!(time.len(), "12:00:00.000".len());
         assert!(lines["lines"][0]["content"].is_string());
 
         let outcome = ProbeView {

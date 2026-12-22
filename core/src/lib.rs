@@ -10,7 +10,6 @@ pub mod link;
 pub mod link_worker;
 pub mod model;
 pub mod port_finder;
-pub mod presses;
 pub mod serial_link;
 pub mod session;
 pub mod uart_sim;
