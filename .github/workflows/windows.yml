@@ -89,6 +89,9 @@ jobs:
 
           The `.msi` is for installing for all users, and is not needed otherwise.
           END
-          find . -name '*-setup.exe' -o -name '*.msi' | tr '\n' '\0' |
-            xargs -0 gh release create "$GITHUB_REF_NAME" --verify-tag --title "STM32 App ${GITHUB_REF_NAME#v}" \
+          # It exists already if the tag was made on GitHub's page for a new release.
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "STM32 App ${GITHUB_REF_NAME#v}" \
               --notes-file notes.md --generate-notes
+          find . \( -name '*-setup.exe' -o -name '*.msi' \) -print0 |
+            xargs -0 gh release upload "$GITHUB_REF_NAME" --clobber
