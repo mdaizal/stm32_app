@@ -4,7 +4,7 @@ A serial console in a desktop window, made for a Nucleo-H753ZI on its ST-Link US
 does what the [stm32_console](https://github.com/mdaizal/stm32_console) terminal app does: show text
 and binary data, send, pause, log.
 
-![The console on Windows, connected to a Nucleo-H753ZI: button presses, a sum, and ten random numbers from a seed](docs/images/console.png)
+![The console on Windows, connected to a Nucleo-H753ZI: a button press, a sum, and ten random numbers in hex from a seed, with local echo off](docs/images/console.png)
 
 It is built with [Tauri 2](https://tauri.app): the serial port and logging are in Rust, and the
 window is a web page written in TypeScript.
@@ -196,10 +196,11 @@ The firmware is not part of this project. The one in the picture does this:
 | You | It answers |
 |---|---|
 | press the USER button | `BUTTON PRESSED` |
-| send `12 12` | `Sum = 24` |
-| send `xor --seed=123456789 --o=10 --hex=no` | ten xorshift random numbers, starting from that seed |
+| send `14 41` | `Sum = 55` |
+| send `xor --seed=123456789 --o=10 --hex=yes` | ten xorshift random numbers in hex, starting from that seed. With `--hex=no` they are decimal |
 
-It also sends back each line it receives, and then a reminder of what it understands.
+It also sends back each line it receives, and ends each answer with a reminder of what it
+understands. Local echo is off in the picture, so what was sent shows only once.
 
 ## Project layout
 
