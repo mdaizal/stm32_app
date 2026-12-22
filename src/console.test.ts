@@ -101,6 +101,12 @@ test("f4_goes_through_the_views", async () => {
   expect(backend.setView.mock.calls).toEqual([["text"], ["hex"]]);
 });
 
+test("nothing_is_claimed_about_the_firmware", () => {
+  const { root, show } = mount();
+  show(snapshot());
+  expect(root.textContent).not.toContain("firmware");
+});
+
 const echoBox = (root: Element) => root.querySelector<HTMLInputElement>("input[type=checkbox]")!;
 
 test("local_echo_is_on_until_switched_off", async () => {

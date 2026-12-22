@@ -81,8 +81,8 @@ The results are in `target\release`, at the top of the project:
 | File | What it is |
 |---|---|
 | `target\release\stm32-app.exe` | The app itself. It runs without installing |
-| `target\release\bundle\nsis\STM32 App_0.2.0_x64-setup.exe` | Installer |
-| `target\release\bundle\msi\STM32 App_0.2.0_x64_en-US.msi` | MSI installer |
+| `target\release\bundle\nsis\STM32 App_0.2.1_x64-setup.exe` | Installer |
+| `target\release\bundle\msi\STM32 App_0.2.1_x64_en-US.msi` | MSI installer |
 
 The first build downloads the installer tools. The installers are not signed, so Windows may warn
 before running one. If the MSI step fails with `failed to run light.exe`, turn on **VBSCRIPT** in
@@ -95,11 +95,11 @@ GitHub builds the installers, see `.github/workflows/windows.yml`. Set the new v
 `cargo check` to update the lock files, and commit and push. Then push a tag with that version:
 
 ```powershell
-git tag v0.2.1
+git tag v0.2.2
 ```
 
 ```powershell
-git push origin v0.2.1
+git push origin v0.2.2
 ```
 
 After about ten minutes the release is on the Releases page.
@@ -200,9 +200,6 @@ The firmware is not part of this project. The one in the picture does this:
 | send `xor --seed=123456789 --o=10 --hex=no` | ten xorshift random numbers, starting from that seed |
 
 It also sends back each line it receives, and then a reminder of what it understands.
-
-Version 0.2.0 of the app still says below the send box that the firmware does not read what is sent.
-That was true of an earlier firmware, and can be ignored.
 
 ## Project layout
 

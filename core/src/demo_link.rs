@@ -120,7 +120,7 @@ impl Link for DemoLink {
         Ok(n)
     }
 
-    /// The real firmware never reads what it is sent.
+    /// The demo board ignores what it is sent.
     fn write(&mut self, _data: &[u8]) -> io::Result<()> {
         Ok(())
     }

@@ -1,4 +1,4 @@
-import { DEMO_PORT, type Backend, type Ending, type Snapshot, type View } from "./backend";
+import type { Backend, Ending, Snapshot, View } from "./backend";
 import { actionButton, createNotice, h } from "./dom";
 import { createLineList, type ScrollKey } from "./virtual_list";
 
@@ -166,7 +166,6 @@ export function mountConsole(root: HTMLElement, backend: Backend): (snapshot: Sn
       });
   });
   const echoLabel = h("label", { class: "echo", title: "Show what you send among the received lines" }, echo, "Local echo");
-  const hint = h("p", {}, "The board's current firmware does not read what is sent.");
 
   root.append(
     h(
@@ -186,7 +185,7 @@ export function mountConsole(root: HTMLElement, backend: Backend): (snapshot: Sn
       h("div", { class: "screen" }, lines, back),
       notice.element,
       form,
-      h("div", { class: "below-send" }, echoLabel, hint),
+      echoLabel,
     ),
   );
 
@@ -238,7 +237,6 @@ export function mountConsole(root: HTMLElement, backend: Backend): (snapshot: Sn
       logPath = snapshot.logPath;
       showLog();
     }
-    hint.hidden = snapshot.port === DEMO_PORT;
     list.update(snapshot);
   };
 }
