@@ -41,8 +41,8 @@
 //! before the reply, take the reply. Otherwise keep the state of the events, and take only
 //! `pressTimes` from the reply, and only if no event has carried them yet. A reply can be older
 //! than an event that overtook it, so it must not replace one. Discarding it loses nothing:
-//! `get_snapshot` does not affect what the app compares against, which is the last snapshot it
-//! emitted, so anything that changed since the last event is emitted later.
+//! `get_snapshot` makes the app forget what it last emitted, so a full snapshot, with
+//! `pressTimes`, is emitted after the reply was made, within 50 ms, even if nothing changes.
 //!
 //! ```text
 //! {
@@ -163,7 +163,7 @@ pub fn get_lines(state: State<'_, Shared>, first: u64, count: usize) -> LinesRep
 
 #[tauri::command(async)]
 pub fn get_snapshot(state: State<'_, Shared>) -> Snapshot {
-    lock(&state).snapshot()
+    lock(&state).get_snapshot()
 }
 
 #[tauri::command(async)]

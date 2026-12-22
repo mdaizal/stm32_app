@@ -79,9 +79,8 @@ type PressKey = (u64, Option<Time>);
 
 struct Emitted {
     at: Instant,
-    /// Without the press times.
-    snapshot: Snapshot,
-    presses: PressKey,
+    /// The snapshot without the press times. `None` once forgotten, so that the next is full.
+    state: Option<(Snapshot, PressKey)>,
 }
 
 pub struct AppState {
@@ -284,6 +283,15 @@ impl AppState {
         }
     }
 
+    /// A full snapshot for the screen to start from. The pump forgets what it last emitted, so
+    /// a full one follows as an event, and a reply that was out of date does not stay.
+    pub fn get_snapshot(&mut self) -> Snapshot {
+        if let Some(emitted) = &mut self.emitted {
+            emitted.state = None;
+        }
+        self.snapshot()
+    }
+
     /// Takes in what the connection has received. Returns a snapshot if something changed and
     /// the last one was long enough ago.
     pub fn pump(&mut self, now: Instant) -> Option<Snapshot> {
@@ -304,19 +312,14 @@ impl AppState {
         }
         let mut snapshot = self.snapshot_without_times();
         let presses = self.press_key();
-        let presses_changed = self.emitted.as_ref().is_none_or(|l| l.presses != presses);
-        if !presses_changed
-            && self
-                .emitted
-                .as_ref()
-                .is_some_and(|l| l.snapshot == snapshot)
-        {
+        let last = self.emitted.as_ref().and_then(|e| e.state.as_ref());
+        let presses_changed = last.is_none_or(|(_, last)| *last != presses);
+        if !presses_changed && last.is_some_and(|(last, _)| *last == snapshot) {
             return None;
         }
         self.emitted = Some(Emitted {
             at: now,
-            snapshot: snapshot.clone(),
-            presses,
+            state: Some((snapshot.clone(), presses)),
         });
         snapshot.press_times = presses_changed.then(|| self.press_times());
         Some(snapshot)
@@ -742,6 +745,20 @@ mod tests {
             data: b"BUTTON_PRESSED\r\n".to_vec(),
         });
         assert_eq!(app.pump(t + ms(300)).unwrap().press_times.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn get_snapshot_makes_the_next_pump_emit_a_full_snapshot_once() {
+        let mut app = AppState::new();
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        app.pump(t).unwrap();
+        assert_eq!(app.pump(t + ms(100)), None);
+        let reply = app.get_snapshot();
+        // Still no closer to the last one than the limit.
+        assert_eq!(app.pump(t + ms(49)), None);
+        assert_eq!(app.pump(t + ms(200)), Some(reply));
+        assert_eq!(app.pump(t + ms(300)), None);
     }
 
     #[test]
