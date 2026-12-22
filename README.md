@@ -102,7 +102,7 @@ git tag v0.2.1
 git push origin v0.2.1
 ```
 
-After about a quarter of an hour the release is on the Releases page.
+After about ten minutes the release is on the Releases page.
 
 ## Linux
 
